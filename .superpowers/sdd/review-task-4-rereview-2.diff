@@ -1,0 +1,476 @@
+# Task 4 re-review 2
+
+===== lib/services/runner_task_handler.dart =====
+import 'dart:async' show unawaited;
+
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+
+import 'runner_notification_actions.dart';
+
+/// Entry point for the background isolate that hosts the foreground
+/// service. Must stay top-level so the platform side can look it up.
+@pragma('vm:entry-point')
+void runnerForegroundCallback() {
+  FlutterForegroundTask.setTaskHandler(_RunnerTaskHandler());
+}
+
+/// Relays notification taps back to the UI isolate via
+/// [FlutterForegroundTask.sendDataToMain]; the actual pause/skip logic
+/// lives in [SessionController] on the UI side.
+class _RunnerTaskHandler extends TaskHandler {
+  @override
+  Future<void> onStart(DateTime timestamp, TaskStarter starter) async {}
+
+  @override
+  void onRepeatEvent(DateTime timestamp) {}
+
+  @override
+  Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {}
+
+  @override
+  void onNotificationButtonPressed(String id) {
+    if (id == RunnerNotificationActions.pause ||
+        id == RunnerNotificationActions.resume ||
+        id == RunnerNotificationActions.skip) {
+      // Save before live delivery so a live clear cannot race a late write.
+      unawaited(saveRunnerPendingActionThenSend(id));
+      return;
+    }
+    FlutterForegroundTask.sendDataToMain(id);
+    if (id == RunnerNotificationActions.open) {
+      FlutterForegroundTask.launchApp();
+    }
+  }
+
+  @override
+  void onNotificationPressed() {
+    FlutterForegroundTask.launchApp();
+  }
+}
+
+Future<void> saveRunnerPendingActionThenSend(
+  String id, {
+  Future<bool> Function({required String key, required Object value}) saveData =
+      FlutterForegroundTask.saveData,
+  void Function(Object data) sendDataToMain =
+      FlutterForegroundTask.sendDataToMain,
+}) async {
+  try {
+    await saveData(key: RunnerNotificationActions.pendingActionKey, value: id);
+  } finally {
+    sendDataToMain(id);
+  }
+}
+
+===== lib/services/runner_foreground_service.dart =====
+import 'package:flutter/material.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+
+import 'runner_notification_actions.dart';
+import 'runner_task_handler.dart';
+
+/// Thin wrapper around [FlutterForegroundTask] for the runner's persistent
+/// notification. Only called from Android (gated by the caller), so this
+/// never touches a platform channel from tests or other platforms.
+class RunnerForegroundService {
+  RunnerForegroundService._();
+
+  static bool _initialized = false;
+
+  static void _ensureInit() {
+    if (_initialized) return;
+    FlutterForegroundTask.init(
+      androidNotificationOptions: AndroidNotificationOptions(
+        channelId: 'flowly.runner',
+        channelName: 'Routine timer',
+        channelDescription:
+            'Shows the running routine timer with pause/skip controls.',
+        onlyAlertOnce: true,
+      ),
+      iosNotificationOptions: const IOSNotificationOptions(
+        showNotification: false,
+      ),
+      foregroundTaskOptions: ForegroundTaskOptions(
+        eventAction: ForegroundTaskEventAction.nothing(),
+      ),
+    );
+    _initialized = true;
+  }
+
+  /// Shows a plain-language rationale before the OS permission prompt, only
+  /// when notifications aren't already granted.
+  static Future<void> requestPermissionWithRationale(
+    BuildContext context,
+  ) async {
+    final status = await FlutterForegroundTask.checkNotificationPermission();
+    if (status == NotificationPermission.granted) return;
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Allow notifications?'),
+        content: const Text(
+          'Flowly shows a notification with Pause/Skip controls while a '
+          'routine timer is running.',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+    await FlutterForegroundTask.requestNotificationPermission();
+  }
+
+  static Future<void> start({
+    required String title,
+    required String text,
+    required bool paused,
+  }) async {
+    _ensureInit();
+    final buttons = _buttons(paused);
+    if (await FlutterForegroundTask.isRunningService) {
+      await FlutterForegroundTask.updateService(
+        notificationTitle: title,
+        notificationText: text,
+        notificationButtons: buttons,
+      );
+    } else {
+      await FlutterForegroundTask.startService(
+        serviceTypes: const [ForegroundServiceTypes.specialUse],
+        notificationTitle: title,
+        notificationText: text,
+        notificationButtons: buttons,
+        callback: runnerForegroundCallback,
+      );
+    }
+  }
+
+  static Future<void> stop() async {
+    if (await FlutterForegroundTask.isRunningService) {
+      await FlutterForegroundTask.stopService();
+    }
+  }
+
+  /// Reads and clears any notification-button action that was persisted
+  /// because the main isolate was dead when it was pressed. Call once on
+  /// (re)attach so a pause/skip tapped while killed still applies.
+  static Future<String?> consumePendingAction() async {
+    final action = await FlutterForegroundTask.getData<String>(
+      key: RunnerNotificationActions.pendingActionKey,
+    );
+    if (action != null) await clearPendingAction();
+    return action;
+  }
+
+  static Future<void> clearPendingAction() =>
+      FlutterForegroundTask.removeData(
+        key: RunnerNotificationActions.pendingActionKey,
+      );
+
+  static List<NotificationButton> _buttons(bool paused) => [
+    NotificationButton(
+      id: paused ? RunnerNotificationActions.resume : RunnerNotificationActions.pause,
+      text: paused ? 'Resume' : 'Pause',
+    ),
+    const NotificationButton(id: RunnerNotificationActions.skip, text: 'Skip'),
+    const NotificationButton(id: RunnerNotificationActions.open, text: 'Open'),
+  ];
+}
+
+===== lib/features/runner/runner_screen.dart =====
+import 'dart:async';
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../data/repositories/providers.dart';
+import '../../services/runner_foreground_service.dart';
+import '../../services/runner_notification_actions.dart';
+import 'runner_models.dart';
+import 'session_controller.dart';
+
+bool get _isAndroid => !kIsWeb && Platform.isAndroid;
+
+class RunnerScreen extends ConsumerStatefulWidget {
+  const RunnerScreen({
+    super.key,
+    required this.routineId,
+    required this.routineName,
+  });
+
+  final String routineId;
+  final String routineName;
+
+  @override
+  ConsumerState<RunnerScreen> createState() => _RunnerScreenState();
+}
+
+class _RunnerScreenState extends ConsumerState<RunnerScreen> {
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      ref.read(sessionControllerProvider.notifier).tick();
+      if (mounted) setState(() {});
+    });
+    FlutterForegroundTask.addTaskDataCallback(_onTaskData);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onFirstFrame());
+  }
+
+  Future<void> _onFirstFrame() async {
+    await _ensureSessionStarted();
+    if (!mounted || !_isAndroid) return;
+    // A notification button pressed while the main isolate was dead has no
+    // live port to deliver to, so the task handler persisted it durably;
+    // apply it now that we're attached again.
+    final pending = await RunnerForegroundService.consumePendingAction();
+    if (pending != null && mounted) _applyAction(pending);
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    FlutterForegroundTask.removeTaskDataCallback(_onTaskData);
+    super.dispose();
+  }
+
+  Future<void> _ensureSessionStarted() async {
+    final existing = ref.read(sessionControllerProvider);
+    if (existing != null &&
+        existing.routineId == widget.routineId &&
+        existing.phase != RunnerPhase.completed) {
+      // Restored or already running this routine: no start() call means no
+      // ref.listen change event, so the FG notification needs an explicit
+      // sync here to bind/update for the already-active state.
+      unawaited(_syncForegroundService(null, existing));
+      return;
+    }
+    final steps = await ref
+        .read(stepRepositoryProvider)
+        .listByRoutine(widget.routineId);
+    if (!mounted || steps.isEmpty) return;
+    ref
+        .read(sessionControllerProvider.notifier)
+        .start(
+          widget.routineId,
+          steps
+              .map(
+                (s) => RunnerStep(
+                  stepId: s.id,
+                  title: s.title,
+                  durationSecs: s.durationSecs,
+                  isBreak: s.isBreak,
+                ),
+              )
+              .toList(),
+        );
+  }
+
+  void _onTaskData(Object data) {
+    if (data is! String) return;
+    // Delivered live, so the durable fallback the task handler wrote isn't
+    // needed; drop it so a later restart doesn't replay a stale action.
+    unawaited(RunnerForegroundService.clearPendingAction());
+    _applyAction(data);
+  }
+
+  void _applyAction(String id) {
+    final notifier = ref.read(sessionControllerProvider.notifier);
+    switch (id) {
+      case RunnerNotificationActions.pause:
+        notifier.pause();
+      case RunnerNotificationActions.resume:
+        notifier.resume();
+      case RunnerNotificationActions.skip:
+        notifier.skip();
+    }
+  }
+
+  Future<void> _syncForegroundService(
+    RunnerSession? previous,
+    RunnerSession? next,
+  ) async {
+    if (!_isAndroid) return;
+    if (next == null || next.phase == RunnerPhase.completed) {
+      await RunnerForegroundService.stop();
+      return;
+    }
+    final justStarted = previous == null || previous.routineId != next.routineId;
+    if (justStarted && mounted) {
+      await RunnerForegroundService.requestPermissionWithRationale(context);
+    }
+    final paused = next.phase == RunnerPhase.paused;
+    await RunnerForegroundService.start(
+      title: widget.routineName,
+      text: paused ? '${next.currentStep.title} (paused)' : next.currentStep.title,
+      paused: paused,
+    );
+  }
+
+  Future<void> _confirmExit() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('End session?'),
+        content: const Text('Your progress on this run will be lost.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('End session'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    ref.read(sessionControllerProvider.notifier).reset();
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen<RunnerSession?>(sessionControllerProvider, (previous, next) {
+      unawaited(_syncForegroundService(previous, next));
+    });
+    final session = ref.watch(sessionControllerProvider);
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _confirmExit();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(widget.routineName),
+          leading: IconButton(
+            icon: const Icon(Icons.close),
+            onPressed: _confirmExit,
+          ),
+        ),
+        body: SafeArea(
+          child: session == null
+              ? const Center(child: CircularProgressIndicator())
+              : _RunnerBody(session: session, onExit: () => Navigator.of(context).pop()),
+        ),
+      ),
+    );
+  }
+}
+
+class _RunnerBody extends ConsumerWidget {
+  const _RunnerBody({required this.session, required this.onExit});
+
+  final RunnerSession session;
+  final VoidCallback onExit;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final notifier = ref.read(sessionControllerProvider.notifier);
+    final step = session.currentStep;
+    final remaining = session.remainingSecsAt(DateTime.now());
+
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (step.isBreak)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                'Break',
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ),
+            ),
+          Text(step.title, style: Theme.of(context).textTheme.headlineSmall),
+          const SizedBox(height: 16),
+          Text(
+            _formatDuration(remaining),
+            style: Theme.of(
+              context,
+            ).textTheme.displayLarge?.copyWith(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          Text('Step ${session.currentIndex + 1} of ${session.steps.length}'),
+          const SizedBox(height: 32),
+          if (session.phase == RunnerPhase.completed)
+            FilledButton(onPressed: onExit, child: const Text('Done'))
+          else
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                FilledButton(
+                  onPressed: session.phase == RunnerPhase.running
+                      ? notifier.pause
+                      : notifier.resume,
+                  child: Text(
+                    session.phase == RunnerPhase.running ? 'Pause' : 'Resume',
+                  ),
+                ),
+                const SizedBox(width: 16),
+                OutlinedButton(
+                  onPressed: notifier.skip,
+                  child: const Text('Next'),
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+String _formatDuration(int totalSecs) {
+  final minutes = totalSecs ~/ 60;
+  final seconds = totalSecs % 60;
+  return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+}
+
+===== test/services/runner_task_handler_test.dart =====
+import 'dart:async';
+
+import 'package:flowly/services/runner_notification_actions.dart';
+import 'package:flowly/services/runner_task_handler.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('pending notification action is saved before it is sent live', () async {
+    final events = <String>[];
+    final saveCompleter = Completer<void>();
+
+    final future = saveRunnerPendingActionThenSend(
+      RunnerNotificationActions.skip,
+      saveData: ({required key, required value}) async {
+        events.add('save-start:$value');
+        await saveCompleter.future;
+        events.add('save-done:$value');
+        return true;
+      },
+      sendDataToMain: (data) => events.add('send:$data'),
+    );
+
+    await Future<void>.delayed(Duration.zero);
+    expect(events, [contains('save-start')]);
+
+    saveCompleter.complete();
+    await future;
+
+    expect(events, [
+      'save-start:${RunnerNotificationActions.skip}',
+      'save-done:${RunnerNotificationActions.skip}',
+      'send:${RunnerNotificationActions.skip}',
+    ]);
+  });
+}

@@ -1,0 +1,49 @@
+# Flowly Testing
+
+## Automated Checks
+
+Use the project Flutter SDK:
+
+```bash
+export PATH="/d/PROJECTS/tools/flutter/bin:$PATH"
+flutter pub get
+flutter analyze
+flutter test
+```
+
+Integration tests are under `integration_test/`:
+
+```bash
+export PATH="/d/PROJECTS/tools/flutter/bin:$PATH"
+flutter test integration_test
+```
+
+For an Android emulator or device:
+
+```bash
+export PATH="/d/PROJECTS/tools/flutter/bin:$PATH"
+flutter test integration_test -d <device-id>
+```
+
+## Coverage by Test Type
+
+- **Unit tests:** Models, Hive repositories, import validation, backup rollback, history stats, schedule calculator, runner task handler, and session controller timing.
+- **Widget tests:** Routine list, create flow, delete confirmation, history screen, restored session startup, reminder startup, and runner screen controls.
+- **Integration tests:** Create a routine, add two short steps, complete a run through the session controller, verify history, export, clear local data, import, and verify restoration.
+
+## Device Checklist
+
+Run these on a physical Android device before release:
+
+- **Screen off timer:** Start a two-step routine, turn the screen off for longer than the first step, turn the screen on, and confirm the runner advances by wall-clock time.
+- **Kill restore:** Start a routine, kill the app process, reopen from launcher or notification, and confirm the active runner restores or completes correctly.
+- **Reboot reminder:** Add an active reminder, reboot the device, and confirm reminder scheduling is restored.
+- **Foreground controls:** Use notification Pause, Resume, and Skip while the app is backgrounded.
+- **Delete all:** Create routines, history, reminder, and imported media, then run delete-all and confirm local data is gone.
+- **Import validation:** Try invalid JSON, a file larger than 2MB, unsupported schema, path traversal, and valid backup import.
+- **TalkBack:** Navigate routine list, editor, runner, settings, import preview, and destructive dialogs with TalkBack enabled.
+- **Permissions:** Fresh install on Android 13 or later, start a routine, and confirm notification permission rationale and OS prompt are understandable.
+
+## Notes
+
+Device and emulator availability determines whether `integration_test` can run in CI or local automation. If no Android target is available, keep the integration test code in place and record the skipped device run in the task report.

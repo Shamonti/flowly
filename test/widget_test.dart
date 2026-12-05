@@ -1,0 +1,368 @@
+import 'package:flowly/app.dart';
+import 'package:flowly/data/models/history_entry.dart';
+import 'package:flowly/data/models/routine.dart';
+import 'package:flowly/data/models/routine_step.dart';
+import 'package:flowly/data/models/schedule.dart';
+import 'package:flowly/data/repositories/history_repository.dart';
+import 'package:flowly/data/repositories/providers.dart';
+import 'package:flowly/data/repositories/routine_repository.dart';
+import 'package:flowly/data/repositories/schedule_repository.dart';
+import 'package:flowly/data/repositories/session_repository.dart';
+import 'package:flowly/data/repositories/settings_repository.dart';
+import 'package:flowly/data/repositories/step_repository.dart';
+import 'package:flowly/features/runner/runner_models.dart';
+import 'package:flowly/services/schedule_reminder_service.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('routine list shows empty state and create CTA', (tester) async {
+    await tester.pumpFlowly();
+
+    expect(find.text('No routines yet'), findsOneWidget);
+    expect(find.text('Create routine'), findsOneWidget);
+  });
+
+  testWidgets('routine list shows saved routines', (tester) async {
+    final routines = _FakeRoutineRepository()
+      ..seed(
+        Routine(
+          id: 'morning',
+          name: 'Morning',
+          color: '#0EA5A4',
+          icon: 'sunny',
+          createdAt: DateTime.utc(2026),
+          updatedAt: DateTime.utc(2026),
+          isTemplate: false,
+        ),
+      );
+
+    await tester.pumpFlowly(routines: routines);
+
+    expect(find.text('Flowly'), findsOneWidget);
+    expect(find.text('Morning'), findsOneWidget);
+  });
+
+  testWidgets('delete routine asks for confirmation', (tester) async {
+    final routines = _FakeRoutineRepository()
+      ..seed(
+        Routine(
+          id: 'morning',
+          name: 'Morning',
+          color: '#0EA5A4',
+          icon: 'sunny',
+          createdAt: DateTime.utc(2026),
+          updatedAt: DateTime.utc(2026),
+          isTemplate: false,
+        ),
+      );
+
+    await tester.pumpFlowly(routines: routines);
+    await tester.tap(find.byTooltip('Delete Morning'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Delete routine?'), findsOneWidget);
+    expect(find.text('Delete'), findsOneWidget);
+    expect(find.text('Cancel'), findsOneWidget);
+  });
+
+  testWidgets('a running session on disk reopens the runner on startup', (
+    tester,
+  ) async {
+    final routines = _FakeRoutineRepository()
+      ..seed(
+        Routine(
+          id: 'morning',
+          name: 'Morning',
+          color: '#0EA5A4',
+          icon: 'sunny',
+          createdAt: DateTime.utc(2026),
+          updatedAt: DateTime.utc(2026),
+          isTemplate: false,
+        ),
+      );
+    final session = _FakeSessionRepository(
+      RunnerSession(
+        routineId: 'morning',
+        steps: const [
+          RunnerStep(
+            stepId: 's1',
+            title: 'Hydrate',
+            durationSecs: 60,
+            isBreak: false,
+          ),
+        ],
+        currentIndex: 0,
+        phase: RunnerPhase.paused,
+        stepEndsAtMs: 0,
+        remainingSecs: 30,
+        startedAtMs: DateTime.utc(2026).millisecondsSinceEpoch,
+      ),
+    );
+
+    await tester.pumpFlowly(routines: routines, session: session);
+
+    expect(find.text('Morning'), findsOneWidget);
+    expect(find.text('Hydrate'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Resume'), findsOneWidget);
+    expect(find.text('No routines yet'), findsNothing);
+  });
+
+  testWidgets('initial reminder routine id is consumed after startup', (
+    tester,
+  ) async {
+    addTearDown(() => reminderRoutineRequests.value = null);
+    reminderRoutineRequests.value = 'morning';
+    final routines = _FakeRoutineRepository()
+      ..seed(
+        Routine(
+          id: 'morning',
+          name: 'Morning',
+          color: '#0EA5A4',
+          icon: 'sunny',
+          createdAt: DateTime.utc(2026),
+          updatedAt: DateTime.utc(2026),
+          isTemplate: false,
+        ),
+      );
+
+    await tester.pumpFlowly(
+      routines: routines,
+      initialReminderRoutineId: 'morning',
+    );
+
+    expect(reminderRoutineRequests.value, isNull);
+  });
+
+  testWidgets('creates routine with a step', (tester) async {
+    final routines = _FakeRoutineRepository();
+    final steps = _FakeStepRepository();
+
+    await tester.pumpFlowly(routines: routines, steps: steps);
+    await tester.tap(find.text('Create routine'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Name'),
+      'Evening',
+    );
+    await tester.tap(find.text('Add step'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextFormField, 'Title'), 'Read');
+    await tester.tap(find.text('Save').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect((await routines.list()).single.name, 'Evening');
+    expect(
+      (await steps.listByRoutine(routines.lastSavedId!)).single.title,
+      'Read',
+    );
+  });
+
+  testWidgets('history screen lists completed sessions and stats', (
+    tester,
+  ) async {
+    final history = _FakeHistoryRepository()
+      ..seed(
+        HistoryEntry(
+          id: 'history-1',
+          routineId: 'morning',
+          startedAt: DateTime.now().subtract(const Duration(minutes: 10)),
+          endedAt: DateTime.now(),
+          stepsCompleted: 2,
+          totalTimeSecs: 600,
+        ),
+      );
+
+    await tester.pumpFlowly(history: history);
+    await tester.tap(find.byTooltip('History'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('History'), findsOneWidget);
+    expect(find.text('Streak: 1 day'), findsOneWidget);
+    expect(find.text('Total time: 10m'), findsOneWidget);
+    expect(find.text('Completed morning'), findsOneWidget);
+  });
+}
+
+extension on WidgetTester {
+  Future<void> pumpFlowly({
+    _FakeRoutineRepository? routines,
+    _FakeStepRepository? steps,
+    _FakeScheduleRepository? schedules,
+    _FakeHistoryRepository? history,
+    SessionRepository? session,
+    String? initialReminderRoutineId,
+  }) async {
+    await pumpWidget(
+      ProviderScope(
+        overrides: [
+          routineRepositoryProvider.overrideWithValue(
+            routines ?? _FakeRoutineRepository(),
+          ),
+          stepRepositoryProvider.overrideWithValue(
+            steps ?? _FakeStepRepository(),
+          ),
+          scheduleRepositoryProvider.overrideWithValue(
+            schedules ?? _FakeScheduleRepository(),
+          ),
+          historyRepositoryProvider.overrideWithValue(
+            history ?? _FakeHistoryRepository(),
+          ),
+          sessionRepositoryProvider.overrideWithValue(
+            session ?? _FakeSessionRepository(),
+          ),
+          settingsRepositoryProvider.overrideWithValue(
+            _FakeSettingsRepository(),
+          ),
+        ],
+        child: FlowlyApp(initialReminderRoutineId: initialReminderRoutineId),
+      ),
+    );
+    await pumpAndSettle();
+  }
+}
+
+class _FakeSettingsRepository implements SettingsRepository {
+  String _themeMode = 'system';
+  bool _ttsMuted = false;
+
+  @override
+  String themeMode() => _themeMode;
+
+  @override
+  Future<void> setThemeMode(String mode) async => _themeMode = mode;
+
+  @override
+  bool ttsMuted() => _ttsMuted;
+
+  @override
+  Future<void> setTtsMuted(bool muted) async => _ttsMuted = muted;
+}
+
+class _FakeSessionRepository implements SessionRepository {
+  _FakeSessionRepository([this._stored]);
+
+  RunnerSession? _stored;
+
+  @override
+  RunnerSession? load() => _stored;
+
+  @override
+  Future<void> save(RunnerSession session) async => _stored = session;
+
+  @override
+  Future<void> clear() async => _stored = null;
+}
+
+class _FakeRoutineRepository implements RoutineRepository {
+  final _routines = <String, Routine>{};
+  String? lastSavedId;
+
+  void seed(Routine routine) => _routines[routine.id] = routine;
+
+  @override
+  Future<void> delete(String id) async {
+    _routines.remove(id);
+  }
+
+  @override
+  Future<Routine?> get(String id) async => _routines[id];
+
+  @override
+  Future<List<Routine>> list() async => _routines.values.toList();
+
+  @override
+  Future<void> save(Routine routine) async {
+    _routines[routine.id] = routine;
+    lastSavedId = routine.id;
+  }
+}
+
+class _FakeStepRepository implements StepRepository {
+  final _steps = <String, RoutineStep>{};
+
+  @override
+  Future<void> delete(String id) async {
+    _steps.remove(id);
+  }
+
+  @override
+  Future<RoutineStep?> get(String id) async => _steps[id];
+
+  @override
+  Future<List<RoutineStep>> listByRoutine(String routineId) async {
+    final steps = _steps.values
+        .where((step) => step.routineId == routineId)
+        .toList();
+    steps.sort((a, b) => a.order.compareTo(b.order));
+    return steps;
+  }
+
+  @override
+  Future<void> save(RoutineStep step) async {
+    _steps[step.id] = step;
+  }
+}
+
+class _FakeScheduleRepository implements ScheduleRepository {
+  final _schedules = <String, Schedule>{};
+
+  @override
+  Future<void> delete(String id) async {
+    _schedules.remove(id);
+  }
+
+  @override
+  Future<Schedule?> get(String id) async => _schedules[id];
+
+  @override
+  Future<List<Schedule>> listActive() async =>
+      _schedules.values.where((schedule) => schedule.active).toList();
+
+  @override
+  Future<List<Schedule>> listAll() async => _schedules.values.toList();
+
+  @override
+  Future<List<Schedule>> listByRoutine(String routineId) async => _schedules
+      .values
+      .where((schedule) => schedule.routineId == routineId)
+      .toList();
+
+  @override
+  Future<void> save(Schedule schedule) async {
+    _schedules[schedule.id] = schedule;
+  }
+}
+
+class _FakeHistoryRepository implements HistoryRepository {
+  final _entries = <String, HistoryEntry>{};
+
+  void seed(HistoryEntry entry) => _entries[entry.id] = entry;
+
+  @override
+  Future<void> delete(String id) async {
+    _entries.remove(id);
+  }
+
+  @override
+  Future<List<HistoryEntry>> list() async {
+    final entries = _entries.values.toList();
+    entries.sort((a, b) => b.startedAt.compareTo(a.startedAt));
+    return entries;
+  }
+
+  @override
+  Future<List<HistoryEntry>> listByRoutine(String routineId) async {
+    return _entries.values
+        .where((entry) => entry.routineId == routineId)
+        .toList();
+  }
+
+  @override
+  Future<void> save(HistoryEntry entry) async {
+    _entries[entry.id] = entry;
+  }
+}

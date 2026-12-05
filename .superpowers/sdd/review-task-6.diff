@@ -1,0 +1,1171 @@
+# Review Task 6
+lib/features/settings
+lib/features/settings/settings_controller.dart
+lib/features/settings/settings_screen.dart
+lib/services/backup_service.dart
+lib/services/delete_all_service.dart
+lib/services/import_validator.dart
+test/services/import_validator_test.dart
+
+===== lib/services/import_validator.dart =====
+// Validates untrusted Flowly export JSON before anything is written to
+// disk. Pure Dart (no Flutter/IO deps) so it is easy to unit test and so
+// no untrusted byte ever reaches a file path before being checked here.
+//
+// Security model: fail closed. Any structural problem (wrong type, missing
+// field, oversized value, path traversal, unsupported schema) invalidates
+// the whole import; nothing partial is ever returned for writing.
+import 'dart:convert';
+import 'dart:typed_data';
+
+const kMaxImportJsonBytes = 2 * 1024 * 1024; // ~2MB cap on the whole file.
+const kMaxMediaBytes = 5 * 1024 * 1024; // cap per embedded media blob.
+const kMaxRoutines = 200;
+const kMaxStepsTotal = 500;
+const kMaxStepsPerRoutine = 500;
+const kMaxSchedulesPerRoutine = 20;
+const kMaxNameLength = 120;
+const kMaxIdLength = 100;
+const kMaxIconLength = 60;
+const kMaxColorLength = 16;
+const kMaxNotesLength = 2000;
+const kSupportedSchemaVersion = 1;
+
+const kAudioExtensions = {'mp3', 'wav', 'm4a', 'aac', 'ogg'};
+const kImageExtensions = {'jpg', 'jpeg', 'png', 'webp'};
+
+final _colorPattern = RegExp(r'^#[0-9A-Fa-f]{6}$');
+final _timePattern = RegExp(r'^([01]\d|2[0-3]):[0-5]\d$');
+const _repeatPatterns = {'daily', 'weekdays', 'weekends'};
+
+class ImportMedia {
+  const ImportMedia({required this.extension, required this.bytes});
+
+  final String extension;
+  final Uint8List bytes;
+}
+
+class ImportStep {
+  const ImportStep({
+    required this.order,
+    required this.title,
+    required this.durationSecs,
+    required this.notes,
+    required this.isBreak,
+    this.audio,
+    this.image,
+  });
+
+  final int order;
+  final String title;
+  final int durationSecs;
+  final String notes;
+  final bool isBreak;
+  final ImportMedia? audio;
+  final ImportMedia? image;
+}
+
+class ImportSchedule {
+  const ImportSchedule({
+    required this.timeOfDay,
+    required this.repeatPattern,
+    required this.active,
+  });
+
+  final String timeOfDay;
+  final String repeatPattern;
+  final bool active;
+}
+
+class ImportRoutine {
+  const ImportRoutine({
+    required this.name,
+    required this.color,
+    required this.icon,
+    required this.isTemplate,
+    required this.steps,
+    required this.schedules,
+  });
+
+  final String name;
+  final String color;
+  final String icon;
+  final bool isTemplate;
+  final List<ImportStep> steps;
+  final List<ImportSchedule> schedules;
+}
+
+class ImportBundle {
+  const ImportBundle(this.routines);
+
+  final List<ImportRoutine> routines;
+}
+
+class ImportPreviewItem {
+  const ImportPreviewItem({required this.name, required this.stepCount});
+
+  final String name;
+  final int stepCount;
+}
+
+class ImportValidationResult {
+  const ImportValidationResult.valid(this.bundle, this.preview)
+    : ok = true,
+      errors = const [];
+
+  const ImportValidationResult.invalid(this.errors)
+    : ok = false,
+      bundle = null,
+      preview = const [];
+
+  final bool ok;
+  final List<String> errors;
+  final ImportBundle? bundle;
+  final List<ImportPreviewItem> preview;
+}
+
+/// Validates raw export-file bytes. Never throws: structural problems come
+/// back as `ImportValidationResult.invalid` with human-readable reasons.
+ImportValidationResult validateImport(Uint8List rawBytes) {
+  if (rawBytes.length > kMaxImportJsonBytes) {
+    return const ImportValidationResult.invalid(['File is larger than 2MB.']);
+  }
+
+  late final Object? decoded;
+  try {
+    decoded = jsonDecode(utf8.decode(rawBytes));
+  } catch (_) {
+    return const ImportValidationResult.invalid(['File is not valid JSON.']);
+  }
+
+  if (decoded is! Map) {
+    return const ImportValidationResult.invalid(['File is not a Flowly export.']);
+  }
+  final root = decoded;
+
+  final schemaVersion = root['schemaVersion'];
+  if (schemaVersion is! int || schemaVersion != kSupportedSchemaVersion) {
+    return const ImportValidationResult.invalid([
+      'Unsupported or missing schema version.',
+    ]);
+  }
+
+  final mediaRaw = root['media'];
+  if (mediaRaw != null && mediaRaw is! Map) {
+    return const ImportValidationResult.invalid(['Media section is malformed.']);
+  }
+  final media = (mediaRaw as Map?)?.cast<Object?, Object?>() ?? const {};
+
+  final routinesRaw = root['routines'];
+  if (routinesRaw is! List) {
+    return const ImportValidationResult.invalid(['Missing routines list.']);
+  }
+  if (routinesRaw.length > kMaxRoutines) {
+    return const ImportValidationResult.invalid(['Too many routines.']);
+  }
+
+  final errors = <String>[];
+  final routines = <ImportRoutine>[];
+  final preview = <ImportPreviewItem>[];
+  var totalSteps = 0;
+
+  for (var i = 0; i < routinesRaw.length; i++) {
+    final entry = routinesRaw[i];
+    if (entry is! Map) {
+      errors.add('Routine $i is malformed.');
+      continue;
+    }
+    final routine = entry.cast<Object?, Object?>();
+
+    final name = _string(routine['name'], max: kMaxNameLength);
+    final color = _string(routine['color'], max: kMaxColorLength);
+    final icon = _string(routine['icon'], max: kMaxIconLength);
+    final isTemplate = routine['isTemplate'];
+    if (name == null || name.isEmpty) {
+      errors.add('Routine $i: name invalid.');
+    }
+    if (color == null || !_colorPattern.hasMatch(color)) {
+      errors.add('Routine $i: color invalid.');
+    }
+    if (icon == null || icon.isEmpty) {
+      errors.add('Routine $i: icon invalid.');
+    }
+    if (isTemplate is! bool) {
+      errors.add('Routine $i: isTemplate invalid.');
+    }
+
+    final stepsRaw = routine['steps'];
+    if (stepsRaw is! List || stepsRaw.length > kMaxStepsPerRoutine) {
+      errors.add('Routine $i: steps invalid or too many.');
+      continue;
+    }
+    final steps = <ImportStep>[];
+    for (var j = 0; j < stepsRaw.length; j++) {
+      final stepEntry = stepsRaw[j];
+      if (stepEntry is! Map) {
+        errors.add('Routine $i step $j is malformed.');
+        continue;
+      }
+      final step = stepEntry.cast<Object?, Object?>();
+      final title = _string(step['title'], max: kMaxNameLength);
+      final notes = _string(step['notes'], max: kMaxNotesLength) ?? '';
+      final durationSecs = step['durationSecs'];
+      final isBreak = step['isBreak'];
+      final order = step['order'];
+      if (title == null || title.isEmpty) {
+        errors.add('Routine $i step $j: title invalid.');
+      }
+      if (order is! int) {
+        errors.add('Routine $i step $j: order invalid.');
+      }
+      if (durationSecs is! int || durationSecs <= 0 || durationSecs > 86400) {
+        errors.add('Routine $i step $j: durationSecs invalid.');
+      }
+      if (isBreak is! bool) {
+        errors.add('Routine $i step $j: isBreak invalid.');
+      }
+
+      final audio = _media(step['audio'], media, kAudioExtensions, 'Routine $i step $j audio', errors);
+      final image = _media(step['image'], media, kImageExtensions, 'Routine $i step $j image', errors);
+
+      if (title != null &&
+          order is int &&
+          durationSecs is int &&
+          isBreak is bool) {
+        steps.add(
+          ImportStep(
+            order: order,
+            title: title,
+            durationSecs: durationSecs,
+            notes: notes,
+            isBreak: isBreak,
+            audio: audio,
+            image: image,
+          ),
+        );
+      }
+    }
+    totalSteps += steps.length;
+
+    final schedulesRaw = routine['schedules'] ?? const [];
+    if (schedulesRaw is! List || schedulesRaw.length > kMaxSchedulesPerRoutine) {
+      errors.add('Routine $i: schedules invalid or too many.');
+      continue;
+    }
+    final schedules = <ImportSchedule>[];
+    for (var j = 0; j < schedulesRaw.length; j++) {
+      final scheduleEntry = schedulesRaw[j];
+      if (scheduleEntry is! Map) {
+        errors.add('Routine $i schedule $j is malformed.');
+        continue;
+      }
+      final schedule = scheduleEntry.cast<Object?, Object?>();
+      final timeOfDay = schedule['timeOfDay'];
+      final repeatPattern = schedule['repeatPattern'];
+      final active = schedule['active'];
+      if (timeOfDay is! String || !_timePattern.hasMatch(timeOfDay)) {
+        errors.add('Routine $i schedule $j: timeOfDay invalid.');
+        continue;
+      }
+      if (repeatPattern is! String || !_repeatPatterns.contains(repeatPattern)) {
+        errors.add('Routine $i schedule $j: repeatPattern invalid.');
+        continue;
+      }
+      if (active is! bool) {
+        errors.add('Routine $i schedule $j: active invalid.');
+        continue;
+      }
+      schedules.add(
+        ImportSchedule(
+          timeOfDay: timeOfDay,
+          repeatPattern: repeatPattern,
+          active: active,
+        ),
+      );
+    }
+
+    if (name != null &&
+        name.isNotEmpty &&
+        color != null &&
+        _colorPattern.hasMatch(color) &&
+        icon != null &&
+        icon.isNotEmpty &&
+        isTemplate is bool) {
+      routines.add(
+        ImportRoutine(
+          name: name,
+          color: color,
+          icon: icon,
+          isTemplate: isTemplate,
+          steps: steps,
+          schedules: schedules,
+        ),
+      );
+      preview.add(ImportPreviewItem(name: name, stepCount: steps.length));
+    }
+  }
+
+  if (totalSteps > kMaxStepsTotal) {
+    errors.add('Import has more than $kMaxStepsTotal steps total.');
+  }
+
+  if (errors.isNotEmpty) {
+    return ImportValidationResult.invalid(errors);
+  }
+  return ImportValidationResult.valid(ImportBundle(routines), preview);
+}
+
+String? _string(Object? value, {required int max}) {
+  if (value is! String) return null;
+  if (value.isEmpty || value.length > max) return null;
+  return value;
+}
+
+/// Validates an optional `{"path": "...", "mediaKey": "..."}` media
+/// reference. The `path` string is only ever used to read the file
+/// extension: it is rejected outright if absolute or containing `..`, and
+/// the actual on-disk destination is always a freshly generated UUID
+/// chosen by the importer, never anything from the import file.
+ImportMedia? _media(
+  Object? raw,
+  Map<Object?, Object?> media,
+  Set<String> allowedExtensions,
+  String label,
+  List<String> errors,
+) {
+  if (raw == null) return null;
+  if (raw is! Map) {
+    errors.add('$label is malformed.');
+    return null;
+  }
+  final map = raw.cast<Object?, Object?>();
+  final path = map['path'];
+  final mediaKey = map['mediaKey'];
+  if (path is! String || path.isEmpty) {
+    errors.add('$label path invalid.');
+    return null;
+  }
+  if (path.startsWith('/') ||
+      path.startsWith(r'\') ||
+      RegExp(r'^[A-Za-z]:').hasMatch(path) ||
+      path.split(RegExp(r'[/\\]')).contains('..')) {
+    errors.add('$label path is unsafe.');
+    return null;
+  }
+  final extension = path.contains('.') ? path.split('.').last.toLowerCase() : '';
+  if (!allowedExtensions.contains(extension)) {
+    errors.add('$label has an unsupported file type.');
+    return null;
+  }
+  if (mediaKey is! String || !media.containsKey(mediaKey)) {
+    errors.add('$label references missing media data.');
+    return null;
+  }
+  final base64Data = media[mediaKey];
+  if (base64Data is! String) {
+    errors.add('$label media data invalid.');
+    return null;
+  }
+  late final Uint8List bytes;
+  try {
+    bytes = base64Decode(base64Data);
+  } catch (_) {
+    errors.add('$label media data is not valid base64.');
+    return null;
+  }
+  if (bytes.isEmpty || bytes.length > kMaxMediaBytes) {
+    errors.add('$label media is too large.');
+    return null;
+  }
+  return ImportMedia(extension: extension, bytes: bytes);
+}
+
+===== lib/services/backup_service.dart =====
+// Export/import I/O: turns repository data into export JSON and back.
+// Validation of untrusted import bytes lives in import_validator.dart;
+// this file only ever writes media using UUIDs it generates itself, never
+// anything from the import file, so a validated bundle is safe to commit.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
+
+import '../data/models/routine.dart';
+import '../data/models/routine_step.dart';
+import '../data/models/schedule.dart';
+import '../data/repositories/routine_repository.dart';
+import '../data/repositories/schedule_repository.dart';
+import '../data/repositories/step_repository.dart';
+import 'import_validator.dart';
+import 'schedule_reminder_service.dart';
+
+const _uuid = Uuid();
+const kExportSchemaVersion = 1;
+
+class BackupService {
+  BackupService({
+    required this.routineRepository,
+    required this.stepRepository,
+    required this.scheduleRepository,
+  });
+
+  final RoutineRepository routineRepository;
+  final StepRepository stepRepository;
+  final ScheduleRepository scheduleRepository;
+
+  /// Builds the exportable map: routines with nested steps/schedules, plus
+  /// a `media` map of base64-encoded bytes for any step media that exists
+  /// under the app documents directory, so the export is self-contained.
+  Future<Map<String, Object?>> buildExportMap() async {
+    final appDocsPath = (await getApplicationDocumentsDirectory()).path;
+    final media = <String, Object?>{};
+    final routinesJson = <Object?>[];
+
+    for (final routine in await routineRepository.list()) {
+      final steps = await stepRepository.listByRoutine(routine.id);
+      final schedules = await scheduleRepository.listByRoutine(routine.id);
+      final stepsJson = <Object?>[];
+      for (final step in steps) {
+        final stepMap = <String, Object?>{
+          'order': step.order,
+          'title': step.title,
+          'durationSecs': step.durationSecs,
+          'notes': step.notes,
+          'isBreak': step.isBreak,
+        };
+        final audio = await _embedMedia(step.audioPath, appDocsPath, media);
+        if (audio != null) stepMap['audio'] = audio;
+        final image = await _embedMedia(step.imagePath, appDocsPath, media);
+        if (image != null) stepMap['image'] = image;
+        stepsJson.add(stepMap);
+      }
+      routinesJson.add({
+        'name': routine.name,
+        'color': routine.color,
+        'icon': routine.icon,
+        'isTemplate': routine.isTemplate,
+        'steps': stepsJson,
+        'schedules': schedules
+            .map(
+              (schedule) => {
+                'timeOfDay': schedule.timeOfDay,
+                'repeatPattern': schedule.repeatPattern,
+                'active': schedule.active,
+              },
+            )
+            .toList(),
+      });
+    }
+
+    return {
+      'schemaVersion': kExportSchemaVersion,
+      'exportedAt': DateTime.now().toUtc().toIso8601String(),
+      'routines': routinesJson,
+      'media': media,
+    };
+  }
+
+  Future<Map<String, Object?>?> _embedMedia(
+    String? relativePath,
+    String appDocsPath,
+    Map<String, Object?> media,
+  ) async {
+    if (relativePath == null) return null;
+    final file = File('$appDocsPath/$relativePath');
+    if (!await file.exists()) return null;
+    final bytes = await file.readAsBytes();
+    if (bytes.length > kMaxMediaBytes) return null;
+    final key = 'm${media.length}';
+    media[key] = base64Encode(bytes);
+    return {'path': relativePath, 'mediaKey': key};
+  }
+
+  /// Writes the export JSON to a shareable temp file and returns its path.
+  Future<File> writeExportFile(Map<String, Object?> data) async {
+    final tempDir = await getTemporaryDirectory();
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final file = File('${tempDir.path}/flowly-export-$stamp.json');
+    await file.writeAsString(jsonEncode(data));
+    return file;
+  }
+
+  /// Commits an already-validated bundle. Always creates brand-new
+  /// routines/steps/schedules with fresh UUIDs: existing data is never
+  /// looked up or overwritten.
+  Future<int> commitImport(ImportBundle bundle) async {
+    final appDocsPath = (await getApplicationDocumentsDirectory()).path;
+    final mediaDir = Directory('$appDocsPath/media');
+    if (!await mediaDir.exists()) {
+      await mediaDir.create(recursive: true);
+    }
+    final now = DateTime.now().toUtc();
+
+    for (final routine in bundle.routines) {
+      final routineId = _uuid.v4();
+      await routineRepository.save(
+        Routine(
+          id: routineId,
+          name: routine.name,
+          color: routine.color,
+          icon: routine.icon,
+          createdAt: now,
+          updatedAt: now,
+          isTemplate: routine.isTemplate,
+        ),
+      );
+      for (final step in routine.steps) {
+        await stepRepository.save(
+          RoutineStep(
+            id: _uuid.v4(),
+            routineId: routineId,
+            order: step.order,
+            title: step.title,
+            durationSecs: step.durationSecs,
+            notes: step.notes,
+            audioPath: await _writeMedia(mediaDir, step.audio),
+            imagePath: await _writeMedia(mediaDir, step.image),
+            isBreak: step.isBreak,
+          ),
+        );
+      }
+      for (final schedule in routine.schedules) {
+        await scheduleRepository.save(
+          Schedule(
+            id: _uuid.v4(),
+            routineId: routineId,
+            timeOfDay: schedule.timeOfDay,
+            repeatPattern: schedule.repeatPattern,
+            active: schedule.active,
+          ),
+        );
+      }
+      await ReminderScheduler.rescheduleRoutine(scheduleRepository, routineId);
+    }
+    return bundle.routines.length;
+  }
+
+  Future<String?> _writeMedia(Directory mediaDir, ImportMedia? media) async {
+    if (media == null) return null;
+    final filename = '${_uuid.v4()}.${media.extension}';
+    await File('${mediaDir.path}/$filename').writeAsBytes(media.bytes);
+    return 'media/$filename';
+  }
+}
+
+===== lib/services/delete_all_service.dart =====
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
+
+import '../data/local/hive_bootstrap.dart';
+import '../data/repositories/schedule_repository.dart';
+import '../data/repositories/session_repository.dart';
+import 'schedule_reminder_service.dart';
+
+/// Wipes all local routine data: routines, steps, schedules, history,
+/// the active session, scheduled reminders, and imported/attached media
+/// files. Settings (theme, TTS mute) and the encrypted Hive key are kept.
+class DeleteAllService {
+  const DeleteAllService({
+    required this.boxes,
+    required this.scheduleRepository,
+    required this.sessionRepository,
+  });
+
+  final FlowlyBoxes boxes;
+  final ScheduleRepository scheduleRepository;
+  final SessionRepository sessionRepository;
+
+  Future<void> run() async {
+    for (final schedule in await scheduleRepository.listAll()) {
+      await ReminderScheduler.cancel(schedule.id);
+    }
+    await sessionRepository.clear();
+    await boxes.routines.clear();
+    await boxes.steps.clear();
+    await boxes.schedules.clear();
+    await boxes.history.clear();
+
+    final appDocs = await getApplicationDocumentsDirectory();
+    final mediaDir = Directory('${appDocs.path}/media');
+    if (await mediaDir.exists()) {
+      await mediaDir.delete(recursive: true);
+    }
+  }
+}
+
+===== lib/features/settings/settings_controller.dart =====
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../data/repositories/providers.dart';
+
+final themeModeProvider = NotifierProvider<ThemeModeController, ThemeMode>(
+  ThemeModeController.new,
+);
+
+class ThemeModeController extends Notifier<ThemeMode> {
+  @override
+  ThemeMode build() => _fromStored(ref.read(settingsRepositoryProvider).themeMode());
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    state = mode;
+    await ref.read(settingsRepositoryProvider).setThemeMode(_toStored(mode));
+  }
+}
+
+final ttsMutedProvider = NotifierProvider<TtsMutedController, bool>(
+  TtsMutedController.new,
+);
+
+class TtsMutedController extends Notifier<bool> {
+  @override
+  bool build() => ref.read(settingsRepositoryProvider).ttsMuted();
+
+  Future<void> setMuted(bool muted) async {
+    state = muted;
+    await ref.read(settingsRepositoryProvider).setTtsMuted(muted);
+  }
+}
+
+ThemeMode _fromStored(String value) => switch (value) {
+  'light' => ThemeMode.light,
+  'dark' => ThemeMode.dark,
+  _ => ThemeMode.system,
+};
+
+String _toStored(ThemeMode mode) => switch (mode) {
+  ThemeMode.light => 'light',
+  ThemeMode.dark => 'dark',
+  ThemeMode.system => 'system',
+};
+
+===== lib/features/settings/settings_screen.dart =====
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:share_plus/share_plus.dart';
+
+import '../../core/app_info.dart';
+import '../../data/repositories/providers.dart';
+import '../../services/backup_service.dart';
+import '../../services/delete_all_service.dart';
+import '../../services/import_validator.dart';
+import '../routines/routine_list_screen.dart' show routinesProvider;
+import 'settings_controller.dart';
+
+const _deleteConfirmPhrase = 'DELETE';
+
+class SettingsScreen extends ConsumerWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final themeMode = ref.watch(themeModeProvider);
+    final ttsMuted = ref.watch(ttsMutedProvider);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings')),
+      body: SafeArea(
+        child: ListView(
+          children: [
+            const _SectionHeader('Appearance'),
+            RadioGroup<ThemeMode>(
+              groupValue: themeMode,
+              onChanged: (mode) {
+                if (mode != null) {
+                  ref.read(themeModeProvider.notifier).setThemeMode(mode);
+                }
+              },
+              child: const Column(
+                children: [
+                  RadioListTile<ThemeMode>(
+                    title: Text('System default'),
+                    value: ThemeMode.system,
+                  ),
+                  RadioListTile<ThemeMode>(
+                    title: Text('Light'),
+                    value: ThemeMode.light,
+                  ),
+                  RadioListTile<ThemeMode>(
+                    title: Text('Dark'),
+                    value: ThemeMode.dark,
+                  ),
+                ],
+              ),
+            ),
+            const Divider(),
+            const _SectionHeader('Voice guidance'),
+            SwitchListTile(
+              title: const Text('Mute voice guidance'),
+              value: ttsMuted,
+              onChanged: (value) =>
+                  ref.read(ttsMutedProvider.notifier).setMuted(value),
+            ),
+            const Divider(),
+            const _SectionHeader('Backup'),
+            ListTile(
+              leading: const Icon(Icons.upload_outlined),
+              title: const Text('Export data'),
+              subtitle: const Text('Save a JSON backup of your routines.'),
+              onTap: () => _exportData(context, ref),
+            ),
+            ListTile(
+              leading: const Icon(Icons.download_outlined),
+              title: const Text('Import data'),
+              subtitle: const Text('Restore routines from a JSON backup.'),
+              onTap: () => _importData(context, ref),
+            ),
+            const Divider(),
+            const _SectionHeader('Danger zone'),
+            ListTile(
+              leading: Icon(
+                Icons.delete_forever_outlined,
+                color: Theme.of(context).colorScheme.error,
+              ),
+              title: Text(
+                'Delete all data',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+              subtitle: const Text(
+                'Removes every routine, step, reminder, and history entry.',
+              ),
+              onTap: () => _deleteAll(context, ref),
+            ),
+            const Divider(),
+            const _SectionHeader('About'),
+            const ListTile(
+              leading: Icon(Icons.info_outline),
+              title: Text('App version'),
+              subtitle: Text(kAppVersion),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader(this.title);
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+      child: Text(title, style: Theme.of(context).textTheme.titleMedium),
+    );
+  }
+}
+
+BackupService _backupService(WidgetRef ref) => BackupService(
+  routineRepository: ref.read(routineRepositoryProvider),
+  stepRepository: ref.read(stepRepositoryProvider),
+  scheduleRepository: ref.read(scheduleRepositoryProvider),
+);
+
+Future<void> _exportData(BuildContext context, WidgetRef ref) async {
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    final service = _backupService(ref);
+    final data = await service.buildExportMap();
+    final file = await service.writeExportFile(data);
+    await SharePlus.instance.share(
+      ShareParams(files: [XFile(file.path)], text: 'Flowly backup'),
+    );
+  } catch (_) {
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Export failed. Please try again.')),
+    );
+  }
+}
+
+Future<void> _importData(BuildContext context, WidgetRef ref) async {
+  final messenger = ScaffoldMessenger.of(context);
+  final picked = await FilePicker.pickFile(
+    type: FileType.custom,
+    allowedExtensions: ['json'],
+  );
+  final path = picked?.path;
+  if (path == null) return;
+
+  final file = File(path);
+  final length = await file.length();
+  if (length > kMaxImportJsonBytes) {
+    messenger.showSnackBar(
+      const SnackBar(content: Text('That file is larger than 2MB.')),
+    );
+    return;
+  }
+  final bytes = await file.readAsBytes();
+  final result = validateImport(bytes);
+
+  if (!result.ok) {
+    if (!context.mounted) return;
+    await _showErrorsDialog(context, result.errors);
+    return;
+  }
+
+  if (!context.mounted) return;
+  final confirmed = await _showPreviewDialog(context, result.preview);
+  if (confirmed != true) return;
+
+  final service = _backupService(ref);
+  final count = await service.commitImport(result.bundle!);
+  ref.invalidate(routinesProvider);
+  messenger.showSnackBar(SnackBar(content: Text('Imported $count routine(s).')));
+}
+
+Future<void> _showErrorsDialog(BuildContext context, List<String> errors) {
+  return showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Could not import file'),
+      content: SingleChildScrollView(
+        child: Text(errors.join('\n')),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('OK'),
+        ),
+      ],
+    ),
+  );
+}
+
+Future<bool?> _showPreviewDialog(
+  BuildContext context,
+  List<ImportPreviewItem> preview,
+) {
+  return showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Import preview'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('This adds ${preview.length} routine(s) without touching your existing data:'),
+            const SizedBox(height: 8),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: preview.length,
+                itemBuilder: (context, index) {
+                  final item = preview[index];
+                  return ListTile(
+                    dense: true,
+                    title: Text(item.name),
+                    trailing: Text('${item.stepCount} steps'),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Import'),
+        ),
+      ],
+    ),
+  );
+}
+
+Future<void> _deleteAll(BuildContext context, WidgetRef ref) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => const _DeleteAllDialog(),
+  );
+  if (confirmed != true) return;
+
+  final service = DeleteAllService(
+    boxes: ref.read(flowlyBoxesProvider),
+    scheduleRepository: ref.read(scheduleRepositoryProvider),
+    sessionRepository: ref.read(sessionRepositoryProvider),
+  );
+  await service.run();
+  ref.invalidate(routinesProvider);
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(
+    context,
+  ).showSnackBar(const SnackBar(content: Text('All local data deleted.')));
+}
+
+class _DeleteAllDialog extends StatefulWidget {
+  const _DeleteAllDialog();
+
+  @override
+  State<_DeleteAllDialog> createState() => _DeleteAllDialogState();
+}
+
+class _DeleteAllDialogState extends State<_DeleteAllDialog> {
+  final _controller = TextEditingController();
+  var _canConfirm = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Delete all data?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text(
+            'This permanently deletes every routine, step, reminder, and '
+            'history entry on this device. This cannot be undone.',
+          ),
+          const SizedBox(height: 12),
+          Text('Type $_deleteConfirmPhrase to confirm:'),
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            onChanged: (value) =>
+                setState(() => _canConfirm = value == _deleteConfirmPhrase),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(context).colorScheme.error,
+            foregroundColor: Theme.of(context).colorScheme.onError,
+          ),
+          onPressed: _canConfirm
+              ? () => Navigator.of(context).pop(true)
+              : null,
+          child: const Text('Delete everything'),
+        ),
+      ],
+    );
+  }
+}
+
+===== test/services/import_validator_test.dart =====
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flowly/services/import_validator.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+Uint8List _bytes(Map<String, Object?> json) =>
+    Uint8List.fromList(utf8.encode(jsonEncode(json)));
+
+Map<String, Object?> _goldenRoutine({Map<String, Object?>? audio}) => {
+  'name': 'Morning',
+  'color': '#0EA5A4',
+  'icon': 'sunny',
+  'isTemplate': false,
+  'steps': [
+    {
+      'order': 0,
+      'title': 'Stretch',
+      'durationSecs': 120,
+      'notes': 'Easy pace',
+      'isBreak': false,
+      if (audio != null) 'audio': audio,
+    },
+  ],
+  'schedules': [
+    {'timeOfDay': '07:30', 'repeatPattern': 'daily', 'active': true},
+  ],
+};
+
+Map<String, Object?> _golden({Map<String, Object?>? audio, Object? media}) => {
+  'schemaVersion': 1,
+  'routines': [_goldenRoutine(audio: audio)],
+  if (media != null) 'media': media,
+};
+
+void main() {
+  test('accepts a golden fixture and builds the correct preview', () {
+    final result = validateImport(_bytes(_golden()));
+
+    expect(result.ok, isTrue);
+    expect(result.errors, isEmpty);
+    expect(result.preview, hasLength(1));
+    expect(result.preview.single.name, 'Morning');
+    expect(result.preview.single.stepCount, 1);
+    expect(result.bundle!.routines.single.steps.single.title, 'Stretch');
+  });
+
+  test('accepts a golden fixture with embedded media', () {
+    final bytes = utf8.encode('fake-audio-bytes');
+    final json = _golden(
+      audio: {'path': 'media/original.mp3', 'mediaKey': 'm0'},
+      media: {'m0': base64Encode(bytes)},
+    );
+
+    final result = validateImport(_bytes(json));
+
+    expect(result.ok, isTrue);
+    final audio = result.bundle!.routines.single.steps.single.audio;
+    expect(audio, isNotNull);
+    expect(audio!.extension, 'mp3');
+    expect(audio.bytes, bytes);
+  });
+
+  test('rejects files larger than the 2MB cap', () {
+    final raw = Uint8List(kMaxImportJsonBytes + 1);
+    final result = validateImport(raw);
+
+    expect(result.ok, isFalse);
+    expect(result.errors, isNotEmpty);
+  });
+
+  test('rejects malformed JSON', () {
+    final result = validateImport(Uint8List.fromList(utf8.encode('{not json')));
+
+    expect(result.ok, isFalse);
+  });
+
+  test('rejects an unsupported schema version', () {
+    final json = _golden()..['schemaVersion'] = 999;
+
+    final result = validateImport(_bytes(json));
+
+    expect(result.ok, isFalse);
+  });
+
+  test('rejects bad field types', () {
+    final json = _golden();
+    (json['routines'] as List).cast<Map<String, Object?>>()[0]['isTemplate'] =
+        'not-a-bool';
+
+    final result = validateImport(_bytes(json));
+
+    expect(result.ok, isFalse);
+  });
+
+  test('rejects a step with a non-integer duration', () {
+    final json = _golden();
+    final step =
+        ((json['routines'] as List)[0] as Map)['steps'] as List;
+    (step[0] as Map<String, Object?>)['durationSecs'] = 'sixty';
+
+    final result = validateImport(_bytes(json));
+
+    expect(result.ok, isFalse);
+  });
+
+  test('rejects more than 500 total steps', () {
+    final steps = List.generate(
+      501,
+      (i) => {
+        'order': i,
+        'title': 'Step $i',
+        'durationSecs': 10,
+        'notes': '',
+        'isBreak': false,
+      },
+    );
+    final json = {
+      'schemaVersion': 1,
+      'routines': [
+        {
+          'name': 'Huge',
+          'color': '#0EA5A4',
+          'icon': 'sunny',
+          'isTemplate': false,
+          'steps': steps,
+          'schedules': [],
+        },
+      ],
+    };
+
+    final result = validateImport(_bytes(json));
+
+    expect(result.ok, isFalse);
+  });
+
+  group('media path traversal', () {
+    test('rejects a path containing ..', () {
+      final json = _golden(
+        audio: {'path': 'media/../../etc/passwd.mp3', 'mediaKey': 'm0'},
+        media: {'m0': base64Encode(utf8.encode('x'))},
+      );
+
+      final result = validateImport(_bytes(json));
+
+      expect(result.ok, isFalse);
+    });
+
+    test('rejects an absolute unix path', () {
+      final json = _golden(
+        audio: {'path': '/etc/passwd.mp3', 'mediaKey': 'm0'},
+        media: {'m0': base64Encode(utf8.encode('x'))},
+      );
+
+      final result = validateImport(_bytes(json));
+
+      expect(result.ok, isFalse);
+    });
+
+    test('rejects an absolute windows path', () {
+      final json = _golden(
+        audio: {'path': r'C:\secrets\audio.mp3', 'mediaKey': 'm0'},
+        media: {'m0': base64Encode(utf8.encode('x'))},
+      );
+
+      final result = validateImport(_bytes(json));
+
+      expect(result.ok, isFalse);
+    });
+
+    test('rejects an unsupported file extension', () {
+      final json = _golden(
+        audio: {'path': 'media/payload.exe', 'mediaKey': 'm0'},
+        media: {'m0': base64Encode(utf8.encode('x'))},
+      );
+
+      final result = validateImport(_bytes(json));
+
+      expect(result.ok, isFalse);
+    });
+
+    test('rejects media bytes larger than the per-file cap', () {
+      final big = base64Encode(Uint8List(kMaxMediaBytes + 1));
+      final json = _golden(
+        audio: {'path': 'media/original.mp3', 'mediaKey': 'm0'},
+        media: {'m0': big},
+      );
+
+      final result = validateImport(_bytes(json));
+
+      expect(result.ok, isFalse);
+    });
+
+    test('rejects a mediaKey that is missing from the media map', () {
+      final json = _golden(
+        audio: {'path': 'media/original.mp3', 'mediaKey': 'missing'},
+        media: {'m0': base64Encode(utf8.encode('x'))},
+      );
+
+      final result = validateImport(_bytes(json));
+
+      expect(result.ok, isFalse);
+    });
+  });
+}

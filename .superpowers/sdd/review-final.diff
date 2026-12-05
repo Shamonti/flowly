@@ -1,0 +1,1319 @@
+# Final whole-branch review package (uncommitted MVP)
+
+## Progress ledger
+# Flowly SDD progress ledger
+
+**Constraints (controller + every implementer):**
+- NEVER commit (user mandate). Leave all work uncommitted.
+- Keep changes minimal. No unrelated logic.
+- Security: encrypted Hive, secure key storage, validated import, path sandbox. No cloud auth/sync.
+- Android-only Flutter MVP.
+
+**Baseline:** empty repo (docs only) at start. No commits.
+
+---
+
+Task 1: complete (uncommitted, review clean; APK build unverified)
+Task 2: complete (uncommitted, review clean)
+Task 3: complete (uncommitted, review clean)
+Task 4: complete (uncommitted, review clean after fixes; device FG unverified)
+Task 4: complete (uncommitted, review clean after fixes; device FG unverified)
+Task 5: complete (uncommitted, review clean after fixes)
+Task 6: complete (uncommitted, review clean after import rollback fix)
+Task 7: complete (uncommitted; integration not run on device)
+
+## File tree (lib/test/docs/android key)
+android/app/src/main/AndroidManifest.xml
+android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+android/app/src/main/kotlin/com/example/flowly/MainActivity.kt
+android/app/src/main/res/drawable/launch_background.xml
+android/app/src/main/res/drawable-v21/launch_background.xml
+android/app/src/main/res/mipmap-hdpi/ic_launcher.png
+android/app/src/main/res/mipmap-mdpi/ic_launcher.png
+android/app/src/main/res/mipmap-xhdpi/ic_launcher.png
+android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png
+android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+android/app/src/main/res/values/styles.xml
+android/app/src/main/res/values-night/styles.xml
+documentation/ARCHITECTURE.md
+documentation/deep-research-report.md
+documentation/Executive Summary.pdf
+documentation/SECURITY.md
+documentation/TESTING.md
+integration_test/.gitkeep
+integration_test/flowly_happy_paths_test.dart
+lib/app.dart
+lib/core/app_info.dart
+lib/core/clock.dart
+lib/core/errors/.gitkeep
+lib/core/routing/.gitkeep
+lib/core/secure_storage/.gitkeep
+lib/core/theme/app_theme.dart
+lib/data/local/.gitkeep
+lib/data/local/hive_bootstrap.dart
+lib/data/models/.gitkeep
+lib/data/models/history_entry.dart
+lib/data/models/routine.dart
+lib/data/models/routine_step.dart
+lib/data/models/schedule.dart
+lib/data/repositories/.gitkeep
+lib/data/repositories/history_repository.dart
+lib/data/repositories/providers.dart
+lib/data/repositories/routine_repository.dart
+lib/data/repositories/schedule_repository.dart
+lib/data/repositories/session_repository.dart
+lib/data/repositories/settings_repository.dart
+lib/data/repositories/step_repository.dart
+lib/features/history/.gitkeep
+lib/features/routines/.gitkeep
+lib/features/routines/routine_list_screen.dart
+lib/features/runner/.gitkeep
+lib/features/runner/runner_models.dart
+lib/features/runner/runner_screen.dart
+lib/features/runner/session_controller.dart
+lib/features/schedule/.gitkeep
+lib/features/settings/.gitkeep
+lib/features/settings/settings_controller.dart
+lib/features/settings/settings_screen.dart
+lib/main.dart
+lib/services/.gitkeep
+lib/services/backup_service.dart
+lib/services/delete_all_service.dart
+lib/services/history_stats.dart
+lib/services/import_validator.dart
+lib/services/runner_foreground_service.dart
+lib/services/runner_notification_actions.dart
+lib/services/runner_task_handler.dart
+lib/services/schedule_calculator.dart
+lib/services/schedule_reminder_service.dart
+test/data/models_test.dart
+test/data/repositories_test.dart
+test/features/runner/runner_screen_test.dart
+test/features/runner/session_controller_test.dart
+test/services/backup_service_test.dart
+test/services/history_stats_test.dart
+test/services/import_validator_test.dart
+test/services/runner_task_handler_test.dart
+test/services/schedule_calculator_test.dart
+test/widget_test.dart
+
+## pubspec.yaml
+name: flowly
+description: "A new Flutter project."
+# The following line prevents the package from being accidentally published to
+# pub.dev using `flutter pub publish`. This is preferred for private packages.
+publish_to: 'none' # Remove this line if you wish to publish to pub.dev
+
+# The following defines the version and build number for your application.
+# A version number is three numbers separated by dots, like 1.2.43
+# followed by an optional build number separated by a +.
+# Both the version and the builder number may be overridden in flutter
+# build by specifying --build-name and --build-number, respectively.
+# In Android, build-name is used as versionName while build-number used as versionCode.
+# Read more about Android versioning at https://developer.android.com/studio/publish/versioning
+# In iOS, build-name is used as CFBundleShortVersionString while build-number is used as CFBundleVersion.
+# Read more about iOS versioning at
+# https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
+# In Windows, build-name is used as the major, minor, and patch parts
+# of the product and file versions while build-number is used as the build suffix.
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.7
+
+# Dependencies specify other packages that your package needs in order to work.
+# To automatically upgrade your package dependencies to the latest versions
+# consider running `flutter pub upgrade --major-versions`. Alternatively,
+# dependencies can be manually updated by changing the version numbers below to
+# the latest version available on pub.dev. To see which dependencies have newer
+# versions available, run `flutter pub outdated`.
+dependencies:
+  flutter:
+    sdk: flutter
+
+  flutter_riverpod: ^3.0.3
+
+  # The following adds the Cupertino Icons font to your application.
+  # Use with the CupertinoIcons class for iOS style icons.
+  cupertino_icons: ^1.0.8
+  hive: ^2.2.3
+  hive_flutter: ^1.1.0
+  flutter_secure_storage: ^11.2.0
+  flutter_foreground_task: ^11.0.3
+  flutter_local_notifications: ^22.3.3
+  workmanager: ^0.9.0+3
+  share_plus: ^13.3.1
+  file_picker: ^13.3.1
+  uuid: ^4.6.0
+  path_provider: ^2.1.6
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+
+  # The "flutter_lints" package below contains a set of recommended lints to
+  # encourage good coding practices. The lint set provided by the package is
+  # activated in the `analysis_options.yaml` file located at the root of your
+  # package. See that file for information about deactivating specific lint
+  # rules and activating additional ones.
+  flutter_lints: ^6.0.0
+
+# For information on the generic Dart part of this file, see the
+# following page: https://dart.dev/tools/pub/pubspec
+
+# The following section is specific to Flutter packages.
+flutter:
+
+  # The following line ensures that the Material Icons font is
+  # included with your application, so that you can use the icons in
+  # the material Icons class.
+  uses-material-design: true
+
+  # To add assets to your application, add an assets section, like this:
+  # assets:
+  #   - images/a_dot_burr.jpeg
+  #   - images/a_dot_ham.jpeg
+
+  # An image asset can refer to one or more resolution-specific "variants", see
+  # https://flutter.dev/to/resolution-aware-images
+
+  # For details regarding adding assets from package dependencies, see
+  # https://flutter.dev/to/asset-from-package
+
+  # To add custom fonts to your application, add a fonts section here,
+  # in this "flutter" section. Each entry in this list should have a
+  # "family" key with the font family name, and a "fonts" key with a
+  # list giving the asset and other descriptors for the font. For
+  # example:
+  # fonts:
+  #   - family: Schyler
+  #     fonts:
+  #       - asset: fonts/Schyler-Regular.ttf
+  #       - asset: fonts/Schyler-Italic.ttf
+  #         style: italic
+  #   - family: Trajan Pro
+  #     fonts:
+  #       - asset: fonts/TrajanPro.ttf
+  #       - asset: fonts/TrajanPro_Bold.ttf
+  #         weight: 700
+  #
+  # For details regarding fonts from package dependencies,
+  # see https://flutter.dev/to/font-from-package
+
+## AndroidManifest
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Keeps the routine timer and its Pause/Skip notification alive while
+         the app is backgrounded. No network/data-sync use, so FGS type is
+         specialUse (this app has no cloud sync, per project constraints). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <application
+        android:label="flowly"
+        android:name="${applicationName}"
+        android:icon="@mipmap/ic_launcher">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <!-- Specifies an Android theme to apply to this Activity as soon as
+                 the Android process has started. This theme is visible to the user
+                 while the Flutter UI initializes. After that, this theme continues
+                 to determine the Window background behind the Flutter UI. -->
+            <meta-data
+              android:name="io.flutter.embedding.android.NormalTheme"
+              android:resource="@style/NormalTheme"
+              />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <!-- Don't delete the meta-data below.
+             This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+
+        <!-- flutter_foreground_task's service. Name is fixed by the plugin. -->
+        <service
+            android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the active routine timer and its pause/skip notification visible while the app is backgrounded." />
+        </service>
+    </application>
+    <!-- Required to query activities that can process text, see:
+         https://developer.android.com/training/package-visibility and
+         https://developer.android.com/reference/android/content/Intent#ACTION_PROCESS_TEXT.
+
+         In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT"/>
+            <data android:mimeType="text/plain"/>
+        </intent>
+    </queries>
+</manifest>
+
+===== lib/data/local/hive_bootstrap.dart =====
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+
+import '../models/history_entry.dart';
+import '../models/routine.dart';
+import '../models/routine_step.dart';
+import '../models/schedule.dart';
+
+class FlowlyBoxNames {
+  static const routines = 'routines';
+  static const steps = 'steps';
+  static const schedules = 'schedules';
+  static const history = 'history';
+  static const meta = 'meta';
+}
+
+abstract class SecureKeyStore {
+  Future<String?> readHiveKey();
+  Future<void> writeHiveKey(String key);
+}
+
+class FlutterSecureKeyStore implements SecureKeyStore {
+  FlutterSecureKeyStore({FlutterSecureStorage? storage})
+    : _storage = storage ?? const FlutterSecureStorage();
+
+  static const _key = 'flowly_hive_aes_key';
+  final FlutterSecureStorage _storage;
+
+  @override
+  Future<String?> readHiveKey() => _storage.read(key: _key);
+
+  @override
+  Future<void> writeHiveKey(String key) =>
+      _storage.write(key: _key, value: key);
+}
+
+class FlowlyBoxes {
+  const FlowlyBoxes({
+    required this.routines,
+    required this.steps,
+    required this.schedules,
+    required this.history,
+    required this.meta,
+  });
+
+  final Box<Routine> routines;
+  final Box<RoutineStep> steps;
+  final Box<Schedule> schedules;
+  final Box<HistoryEntry> history;
+  final Box<dynamic> meta;
+
+  Future<void> close() async {
+    await routines.close();
+    await steps.close();
+    await schedules.close();
+    await history.close();
+    await meta.close();
+  }
+}
+
+class HiveBootstrap {
+  HiveBootstrap({SecureKeyStore? keyStore})
+    : _keyStore = keyStore ?? FlutterSecureKeyStore();
+
+  static const currentSchemaVersion = 1;
+  static const schemaVersionKey = 'schemaVersion';
+
+  final SecureKeyStore _keyStore;
+
+  Future<FlowlyBoxes> init({String? path}) async {
+    if (path == null) {
+      await Hive.initFlutter();
+    } else {
+      Hive.init(path);
+    }
+    _registerAdapters();
+
+    final cipher = HiveAesCipher(await _readOrCreateKey());
+    final boxes = FlowlyBoxes(
+      routines: await Hive.openBox<Routine>(
+        FlowlyBoxNames.routines,
+        encryptionCipher: cipher,
+      ),
+      steps: await Hive.openBox<RoutineStep>(
+        FlowlyBoxNames.steps,
+        encryptionCipher: cipher,
+      ),
+      schedules: await Hive.openBox<Schedule>(
+        FlowlyBoxNames.schedules,
+        encryptionCipher: cipher,
+      ),
+      history: await Hive.openBox<HistoryEntry>(
+        FlowlyBoxNames.history,
+        encryptionCipher: cipher,
+      ),
+      meta: await Hive.openBox<dynamic>(
+        FlowlyBoxNames.meta,
+        encryptionCipher: cipher,
+      ),
+    );
+    await _migrateIfNeeded(boxes.meta);
+    return boxes;
+  }
+
+  void _registerAdapters() {
+    if (!Hive.isAdapterRegistered(1)) Hive.registerAdapter(RoutineAdapter());
+    if (!Hive.isAdapterRegistered(2)) {
+      Hive.registerAdapter(RoutineStepAdapter());
+    }
+    if (!Hive.isAdapterRegistered(3)) Hive.registerAdapter(ScheduleAdapter());
+    if (!Hive.isAdapterRegistered(4)) {
+      Hive.registerAdapter(HistoryEntryAdapter());
+    }
+  }
+
+  Future<List<int>> _readOrCreateKey() async {
+    final storedKey = await _keyStore.readHiveKey();
+    if (storedKey != null) {
+      final key = base64Url.decode(storedKey);
+      if (key.length != 32) {
+        throw StateError('Stored Hive key has invalid length.');
+      }
+      return key;
+    }
+
+    final key = Hive.generateSecureKey();
+    await _keyStore.writeHiveKey(base64Url.encode(key));
+    return key;
+  }
+
+  Future<void> _migrateIfNeeded(Box<dynamic> meta) async {
+    final existingVersion = meta.get(schemaVersionKey) as int?;
+    if (existingVersion == null) {
+      await meta.put(schemaVersionKey, currentSchemaVersion);
+      return;
+    }
+    if (existingVersion < currentSchemaVersion) {
+      await meta.put(schemaVersionKey, currentSchemaVersion);
+    }
+  }
+}
+
+===== lib/services/import_validator.dart =====
+// Validates untrusted Flowly export JSON before anything is written to
+// disk. Pure Dart (no Flutter/IO deps) so it is easy to unit test and so
+// no untrusted byte ever reaches a file path before being checked here.
+//
+// Security model: fail closed. Any structural problem (wrong type, missing
+// field, oversized value, path traversal, unsupported schema) invalidates
+// the whole import; nothing partial is ever returned for writing.
+import 'dart:convert';
+import 'dart:typed_data';
+
+const kMaxImportJsonBytes = 2 * 1024 * 1024; // ~2MB cap on the whole file.
+const kMaxMediaBytes = 5 * 1024 * 1024; // cap per embedded media blob.
+const kMaxRoutines = 200;
+const kMaxStepsTotal = 500;
+const kMaxStepsPerRoutine = 500;
+const kMaxSchedulesPerRoutine = 20;
+const kMaxNameLength = 120;
+const kMaxIdLength = 100;
+const kMaxIconLength = 60;
+const kMaxColorLength = 16;
+const kMaxNotesLength = 2000;
+const kSupportedSchemaVersion = 1;
+
+const kAudioExtensions = {'mp3', 'wav', 'm4a', 'aac', 'ogg'};
+const kImageExtensions = {'jpg', 'jpeg', 'png', 'webp'};
+
+final _colorPattern = RegExp(r'^#[0-9A-Fa-f]{6}$');
+final _timePattern = RegExp(r'^([01]\d|2[0-3]):[0-5]\d$');
+const _repeatPatterns = {'daily', 'weekdays', 'weekends'};
+
+class ImportMedia {
+  const ImportMedia({required this.extension, required this.bytes});
+
+  final String extension;
+  final Uint8List bytes;
+}
+
+class ImportStep {
+  const ImportStep({
+    required this.order,
+    required this.title,
+    required this.durationSecs,
+    required this.notes,
+    required this.isBreak,
+    this.audio,
+    this.image,
+  });
+
+  final int order;
+  final String title;
+  final int durationSecs;
+  final String notes;
+  final bool isBreak;
+  final ImportMedia? audio;
+  final ImportMedia? image;
+}
+
+class ImportSchedule {
+  const ImportSchedule({
+    required this.timeOfDay,
+    required this.repeatPattern,
+    required this.active,
+  });
+
+  final String timeOfDay;
+  final String repeatPattern;
+  final bool active;
+}
+
+class ImportRoutine {
+  const ImportRoutine({
+    required this.name,
+    required this.color,
+    required this.icon,
+    required this.isTemplate,
+    required this.steps,
+    required this.schedules,
+  });
+
+  final String name;
+  final String color;
+  final String icon;
+  final bool isTemplate;
+  final List<ImportStep> steps;
+  final List<ImportSchedule> schedules;
+}
+
+class ImportBundle {
+  const ImportBundle(this.routines);
+
+  final List<ImportRoutine> routines;
+}
+
+class ImportPreviewItem {
+  const ImportPreviewItem({required this.name, required this.stepCount});
+
+  final String name;
+  final int stepCount;
+}
+
+class ImportValidationResult {
+  const ImportValidationResult.valid(this.bundle, this.preview)
+    : ok = true,
+      errors = const [];
+
+  const ImportValidationResult.invalid(this.errors)
+    : ok = false,
+      bundle = null,
+      preview = const [];
+
+  final bool ok;
+  final List<String> errors;
+  final ImportBundle? bundle;
+  final List<ImportPreviewItem> preview;
+}
+
+/// Validates raw export-file bytes. Never throws: structural problems come
+/// back as `ImportValidationResult.invalid` with human-readable reasons.
+ImportValidationResult validateImport(Uint8List rawBytes) {
+  if (rawBytes.length > kMaxImportJsonBytes) {
+    return const ImportValidationResult.invalid(['File is larger than 2MB.']);
+  }
+
+  late final Object? decoded;
+  try {
+    decoded = jsonDecode(utf8.decode(rawBytes));
+  } catch (_) {
+    return const ImportValidationResult.invalid(['File is not valid JSON.']);
+  }
+
+  if (decoded is! Map) {
+    return const ImportValidationResult.invalid(['File is not a Flowly export.']);
+  }
+  final root = decoded;
+
+  final schemaVersion = root['schemaVersion'];
+  if (schemaVersion is! int || schemaVersion != kSupportedSchemaVersion) {
+    return const ImportValidationResult.invalid([
+      'Unsupported or missing schema version.',
+    ]);
+  }
+
+  final mediaRaw = root['media'];
+  if (mediaRaw != null && mediaRaw is! Map) {
+    return const ImportValidationResult.invalid(['Media section is malformed.']);
+  }
+  final media = (mediaRaw as Map?)?.cast<Object?, Object?>() ?? const {};
+
+  final routinesRaw = root['routines'];
+  if (routinesRaw is! List) {
+    return const ImportValidationResult.invalid(['Missing routines list.']);
+  }
+  if (routinesRaw.length > kMaxRoutines) {
+    return const ImportValidationResult.invalid(['Too many routines.']);
+  }
+
+  final errors = <String>[];
+  final routines = <ImportRoutine>[];
+  final preview = <ImportPreviewItem>[];
+  var totalSteps = 0;
+
+  for (var i = 0; i < routinesRaw.length; i++) {
+    final entry = routinesRaw[i];
+    if (entry is! Map) {
+      errors.add('Routine $i is malformed.');
+      continue;
+    }
+    final routine = entry.cast<Object?, Object?>();
+
+    final name = _string(routine['name'], max: kMaxNameLength);
+    final color = _string(routine['color'], max: kMaxColorLength);
+    final icon = _string(routine['icon'], max: kMaxIconLength);
+    final isTemplate = routine['isTemplate'];
+    if (name == null || name.isEmpty) {
+      errors.add('Routine $i: name invalid.');
+    }
+    if (color == null || !_colorPattern.hasMatch(color)) {
+      errors.add('Routine $i: color invalid.');
+    }
+    if (icon == null || icon.isEmpty) {
+      errors.add('Routine $i: icon invalid.');
+    }
+    if (isTemplate is! bool) {
+      errors.add('Routine $i: isTemplate invalid.');
+    }
+
+    final stepsRaw = routine['steps'];
+    if (stepsRaw is! List || stepsRaw.length > kMaxStepsPerRoutine) {
+      errors.add('Routine $i: steps invalid or too many.');
+      continue;
+    }
+    final steps = <ImportStep>[];
+    for (var j = 0; j < stepsRaw.length; j++) {
+      final stepEntry = stepsRaw[j];
+      if (stepEntry is! Map) {
+        errors.add('Routine $i step $j is malformed.');
+        continue;
+      }
+      final step = stepEntry.cast<Object?, Object?>();
+      final title = _string(step['title'], max: kMaxNameLength);
+      final notes = _string(step['notes'], max: kMaxNotesLength) ?? '';
+      final durationSecs = step['durationSecs'];
+      final isBreak = step['isBreak'];
+      final order = step['order'];
+      if (title == null || title.isEmpty) {
+        errors.add('Routine $i step $j: title invalid.');
+      }
+      if (order is! int) {
+        errors.add('Routine $i step $j: order invalid.');
+      }
+      if (durationSecs is! int || durationSecs <= 0 || durationSecs > 86400) {
+        errors.add('Routine $i step $j: durationSecs invalid.');
+      }
+      if (isBreak is! bool) {
+        errors.add('Routine $i step $j: isBreak invalid.');
+      }
+
+      final audio = _media(step['audio'], media, kAudioExtensions, 'Routine $i step $j audio', errors);
+      final image = _media(step['image'], media, kImageExtensions, 'Routine $i step $j image', errors);
+
+      if (title != null &&
+          order is int &&
+          durationSecs is int &&
+          isBreak is bool) {
+        steps.add(
+          ImportStep(
+            order: order,
+            title: title,
+            durationSecs: durationSecs,
+            notes: notes,
+            isBreak: isBreak,
+            audio: audio,
+            image: image,
+          ),
+        );
+      }
+    }
+    totalSteps += steps.length;
+
+    final schedulesRaw = routine['schedules'] ?? const [];
+    if (schedulesRaw is! List || schedulesRaw.length > kMaxSchedulesPerRoutine) {
+      errors.add('Routine $i: schedules invalid or too many.');
+      continue;
+    }
+    final schedules = <ImportSchedule>[];
+    for (var j = 0; j < schedulesRaw.length; j++) {
+      final scheduleEntry = schedulesRaw[j];
+      if (scheduleEntry is! Map) {
+        errors.add('Routine $i schedule $j is malformed.');
+        continue;
+      }
+      final schedule = scheduleEntry.cast<Object?, Object?>();
+      final timeOfDay = schedule['timeOfDay'];
+      final repeatPattern = schedule['repeatPattern'];
+      final active = schedule['active'];
+      if (timeOfDay is! String || !_timePattern.hasMatch(timeOfDay)) {
+        errors.add('Routine $i schedule $j: timeOfDay invalid.');
+        continue;
+      }
+      if (repeatPattern is! String || !_repeatPatterns.contains(repeatPattern)) {
+        errors.add('Routine $i schedule $j: repeatPattern invalid.');
+        continue;
+      }
+      if (active is! bool) {
+        errors.add('Routine $i schedule $j: active invalid.');
+        continue;
+      }
+      schedules.add(
+        ImportSchedule(
+          timeOfDay: timeOfDay,
+          repeatPattern: repeatPattern,
+          active: active,
+        ),
+      );
+    }
+
+    if (name != null &&
+        name.isNotEmpty &&
+        color != null &&
+        _colorPattern.hasMatch(color) &&
+        icon != null &&
+        icon.isNotEmpty &&
+        isTemplate is bool) {
+      routines.add(
+        ImportRoutine(
+          name: name,
+          color: color,
+          icon: icon,
+          isTemplate: isTemplate,
+          steps: steps,
+          schedules: schedules,
+        ),
+      );
+      preview.add(ImportPreviewItem(name: name, stepCount: steps.length));
+    }
+  }
+
+  if (totalSteps > kMaxStepsTotal) {
+    errors.add('Import has more than $kMaxStepsTotal steps total.');
+  }
+
+  if (errors.isNotEmpty) {
+    return ImportValidationResult.invalid(errors);
+  }
+  return ImportValidationResult.valid(ImportBundle(routines), preview);
+}
+
+String? _string(Object? value, {required int max}) {
+  if (value is! String) return null;
+  if (value.isEmpty || value.length > max) return null;
+  return value;
+}
+
+/// Validates an optional `{"path": "...", "mediaKey": "..."}` media
+/// reference. The `path` string is only ever used to read the file
+/// extension: it is rejected outright if absolute or containing `..`, and
+/// the actual on-disk destination is always a freshly generated UUID
+/// chosen by the importer, never anything from the import file.
+ImportMedia? _media(
+  Object? raw,
+  Map<Object?, Object?> media,
+  Set<String> allowedExtensions,
+  String label,
+  List<String> errors,
+) {
+  if (raw == null) return null;
+  if (raw is! Map) {
+    errors.add('$label is malformed.');
+    return null;
+  }
+  final map = raw.cast<Object?, Object?>();
+  final path = map['path'];
+  final mediaKey = map['mediaKey'];
+  if (path is! String || path.isEmpty) {
+    errors.add('$label path invalid.');
+    return null;
+  }
+  if (path.startsWith('/') ||
+      path.startsWith(r'\') ||
+      RegExp(r'^[A-Za-z]:').hasMatch(path) ||
+      path.split(RegExp(r'[/\\]')).contains('..')) {
+    errors.add('$label path is unsafe.');
+    return null;
+  }
+  final extension = path.contains('.') ? path.split('.').last.toLowerCase() : '';
+  if (!allowedExtensions.contains(extension)) {
+    errors.add('$label has an unsupported file type.');
+    return null;
+  }
+  if (mediaKey is! String || !media.containsKey(mediaKey)) {
+    errors.add('$label references missing media data.');
+    return null;
+  }
+  final base64Data = media[mediaKey];
+  if (base64Data is! String) {
+    errors.add('$label media data invalid.');
+    return null;
+  }
+  late final Uint8List bytes;
+  try {
+    bytes = base64Decode(base64Data);
+  } catch (_) {
+    errors.add('$label media data is not valid base64.');
+    return null;
+  }
+  if (bytes.isEmpty || bytes.length > kMaxMediaBytes) {
+    errors.add('$label media is too large.');
+    return null;
+  }
+  return ImportMedia(extension: extension, bytes: bytes);
+}
+
+===== lib/services/backup_service.dart =====
+// Export/import I/O: turns repository data into export JSON and back.
+// Validation of untrusted import bytes lives in import_validator.dart;
+// this file only ever writes media using UUIDs it generates itself, never
+// anything from the import file, so a validated bundle is safe to commit.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
+
+import '../data/models/routine.dart';
+import '../data/models/routine_step.dart';
+import '../data/models/schedule.dart';
+import '../data/repositories/routine_repository.dart';
+import '../data/repositories/schedule_repository.dart';
+import '../data/repositories/step_repository.dart';
+import 'import_validator.dart';
+import 'schedule_reminder_service.dart';
+
+const _uuid = Uuid();
+const kExportSchemaVersion = 1;
+
+class BackupService {
+  BackupService({
+    required this.routineRepository,
+    required this.stepRepository,
+    required this.scheduleRepository,
+  });
+
+  final RoutineRepository routineRepository;
+  final StepRepository stepRepository;
+  final ScheduleRepository scheduleRepository;
+
+  /// Builds the exportable map: routines with nested steps/schedules, plus
+  /// a `media` map of base64-encoded bytes for any step media that exists
+  /// under the app documents directory, so the export is self-contained.
+  Future<Map<String, Object?>> buildExportMap() async {
+    final appDocsPath = (await getApplicationDocumentsDirectory()).path;
+    final media = <String, Object?>{};
+    final routinesJson = <Object?>[];
+
+    for (final routine in await routineRepository.list()) {
+      final steps = await stepRepository.listByRoutine(routine.id);
+      final schedules = await scheduleRepository.listByRoutine(routine.id);
+      final stepsJson = <Object?>[];
+      for (final step in steps) {
+        final stepMap = <String, Object?>{
+          'order': step.order,
+          'title': step.title,
+          'durationSecs': step.durationSecs,
+          'notes': step.notes,
+          'isBreak': step.isBreak,
+        };
+        final audio = await _embedMedia(step.audioPath, appDocsPath, media);
+        if (audio != null) stepMap['audio'] = audio;
+        final image = await _embedMedia(step.imagePath, appDocsPath, media);
+        if (image != null) stepMap['image'] = image;
+        stepsJson.add(stepMap);
+      }
+      routinesJson.add({
+        'name': routine.name,
+        'color': routine.color,
+        'icon': routine.icon,
+        'isTemplate': routine.isTemplate,
+        'steps': stepsJson,
+        'schedules': schedules
+            .map(
+              (schedule) => {
+                'timeOfDay': schedule.timeOfDay,
+                'repeatPattern': schedule.repeatPattern,
+                'active': schedule.active,
+              },
+            )
+            .toList(),
+      });
+    }
+
+    return {
+      'schemaVersion': kExportSchemaVersion,
+      'exportedAt': DateTime.now().toUtc().toIso8601String(),
+      'routines': routinesJson,
+      'media': media,
+    };
+  }
+
+  Future<Map<String, Object?>?> _embedMedia(
+    String? relativePath,
+    String appDocsPath,
+    Map<String, Object?> media,
+  ) async {
+    if (relativePath == null) return null;
+    final file = File('$appDocsPath/$relativePath');
+    if (!await file.exists()) return null;
+    final bytes = await file.readAsBytes();
+    if (bytes.length > kMaxMediaBytes) return null;
+    final key = 'm${media.length}';
+    media[key] = base64Encode(bytes);
+    return {'path': relativePath, 'mediaKey': key};
+  }
+
+  /// Writes the export JSON to a shareable temp file and returns its path.
+  Future<File> writeExportFile(Map<String, Object?> data) async {
+    final tempDir = await getTemporaryDirectory();
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final file = File('${tempDir.path}/flowly-export-$stamp.json');
+    await file.writeAsString(jsonEncode(data));
+    return file;
+  }
+
+  /// Commits an already-validated bundle. Always creates brand-new
+  /// routines/steps/schedules with fresh UUIDs: existing data is never
+  /// looked up or overwritten.
+  Future<int> commitImport(ImportBundle bundle) async {
+    final appDocsPath = (await getApplicationDocumentsDirectory()).path;
+    final mediaDir = Directory('$appDocsPath/media');
+    if (!await mediaDir.exists()) {
+      await mediaDir.create(recursive: true);
+    }
+    final now = DateTime.now().toUtc();
+    final createdRoutineIds = <String>[];
+    final createdStepIds = <String>[];
+    final createdScheduleIds = <String>[];
+    final createdMediaFiles = <File>[];
+
+    try {
+      for (final routine in bundle.routines) {
+        final routineId = _uuid.v4();
+        await routineRepository.save(
+          Routine(
+            id: routineId,
+            name: routine.name,
+            color: routine.color,
+            icon: routine.icon,
+            createdAt: now,
+            updatedAt: now,
+            isTemplate: routine.isTemplate,
+          ),
+        );
+        createdRoutineIds.add(routineId);
+        for (final step in routine.steps) {
+          final stepId = _uuid.v4();
+          final audioPath = await _writeMedia(
+            mediaDir,
+            step.audio,
+            createdMediaFiles,
+          );
+          final imagePath = await _writeMedia(
+            mediaDir,
+            step.image,
+            createdMediaFiles,
+          );
+          await stepRepository.save(
+            RoutineStep(
+              id: stepId,
+              routineId: routineId,
+              order: step.order,
+              title: step.title,
+              durationSecs: step.durationSecs,
+              notes: step.notes,
+              audioPath: audioPath,
+              imagePath: imagePath,
+              isBreak: step.isBreak,
+            ),
+          );
+          createdStepIds.add(stepId);
+        }
+        for (final schedule in routine.schedules) {
+          final scheduleId = _uuid.v4();
+          await scheduleRepository.save(
+            Schedule(
+              id: scheduleId,
+              routineId: routineId,
+              timeOfDay: schedule.timeOfDay,
+              repeatPattern: schedule.repeatPattern,
+              active: schedule.active,
+            ),
+          );
+          createdScheduleIds.add(scheduleId);
+        }
+        await ReminderScheduler.rescheduleRoutine(
+          scheduleRepository,
+          routineId,
+        );
+      }
+      return bundle.routines.length;
+    } catch (_) {
+      await _rollbackCreatedImport(
+        routineIds: createdRoutineIds,
+        stepIds: createdStepIds,
+        scheduleIds: createdScheduleIds,
+        mediaFiles: createdMediaFiles,
+      );
+      rethrow;
+    }
+  }
+
+  Future<String?> _writeMedia(
+    Directory mediaDir,
+    ImportMedia? media,
+    List<File> createdMediaFiles,
+  ) async {
+    if (media == null) return null;
+    final filename = '${_uuid.v4()}.${media.extension}';
+    final file = File('${mediaDir.path}/$filename');
+    await file.writeAsBytes(media.bytes);
+    createdMediaFiles.add(file);
+    return 'media/$filename';
+  }
+
+  Future<void> _rollbackCreatedImport({
+    required List<String> routineIds,
+    required List<String> stepIds,
+    required List<String> scheduleIds,
+    required List<File> mediaFiles,
+  }) async {
+    for (final scheduleId in scheduleIds.reversed) {
+      try {
+        await ReminderScheduler.cancel(scheduleId);
+        await scheduleRepository.delete(scheduleId);
+      } catch (_) {}
+    }
+    for (final stepId in stepIds.reversed) {
+      try {
+        await stepRepository.delete(stepId);
+      } catch (_) {}
+    }
+    for (final routineId in routineIds.reversed) {
+      try {
+        await routineRepository.delete(routineId);
+      } catch (_) {}
+    }
+    for (final file in mediaFiles.reversed) {
+      try {
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+    }
+  }
+}
+
+===== lib/services/delete_all_service.dart =====
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
+
+import '../data/local/hive_bootstrap.dart';
+import '../data/repositories/schedule_repository.dart';
+import '../data/repositories/session_repository.dart';
+import 'schedule_reminder_service.dart';
+
+/// Wipes all local routine data: routines, steps, schedules, history,
+/// the active session, scheduled reminders, and imported/attached media
+/// files. Settings (theme, TTS mute) and the encrypted Hive key are kept.
+class DeleteAllService {
+  const DeleteAllService({
+    required this.boxes,
+    required this.scheduleRepository,
+    required this.sessionRepository,
+  });
+
+  final FlowlyBoxes boxes;
+  final ScheduleRepository scheduleRepository;
+  final SessionRepository sessionRepository;
+
+  Future<void> run() async {
+    for (final schedule in await scheduleRepository.listAll()) {
+      await ReminderScheduler.cancel(schedule.id);
+    }
+    await sessionRepository.clear();
+    await boxes.routines.clear();
+    await boxes.steps.clear();
+    await boxes.schedules.clear();
+    await boxes.history.clear();
+
+    final appDocs = await getApplicationDocumentsDirectory();
+    final mediaDir = Directory('${appDocs.path}/media');
+    if (await mediaDir.exists()) {
+      await mediaDir.delete(recursive: true);
+    }
+  }
+}
+
+===== lib/services/runner_foreground_service.dart =====
+import 'package:flutter/material.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+
+import 'runner_notification_actions.dart';
+import 'runner_task_handler.dart';
+
+/// Thin wrapper around [FlutterForegroundTask] for the runner's persistent
+/// notification. Only called from Android (gated by the caller), so this
+/// never touches a platform channel from tests or other platforms.
+class RunnerForegroundService {
+  RunnerForegroundService._();
+
+  static bool _initialized = false;
+
+  static void _ensureInit() {
+    if (_initialized) return;
+    FlutterForegroundTask.init(
+      androidNotificationOptions: AndroidNotificationOptions(
+        channelId: 'flowly.runner',
+        channelName: 'Routine timer',
+        channelDescription:
+            'Shows the running routine timer with pause/skip controls.',
+        onlyAlertOnce: true,
+      ),
+      iosNotificationOptions: const IOSNotificationOptions(
+        showNotification: false,
+      ),
+      foregroundTaskOptions: ForegroundTaskOptions(
+        eventAction: ForegroundTaskEventAction.nothing(),
+      ),
+    );
+    _initialized = true;
+  }
+
+  /// Shows a plain-language rationale before the OS permission prompt, only
+  /// when notifications aren't already granted.
+  static Future<void> requestPermissionWithRationale(
+    BuildContext context,
+  ) async {
+    final status = await FlutterForegroundTask.checkNotificationPermission();
+    if (status == NotificationPermission.granted) return;
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Allow notifications?'),
+        content: const Text(
+          'Flowly shows a notification with Pause/Skip controls while a '
+          'routine timer is running.',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+    await FlutterForegroundTask.requestNotificationPermission();
+  }
+
+  static Future<void> start({
+    required String title,
+    required String text,
+    required bool paused,
+  }) async {
+    _ensureInit();
+    final buttons = _buttons(paused);
+    if (await FlutterForegroundTask.isRunningService) {
+      await FlutterForegroundTask.updateService(
+        notificationTitle: title,
+        notificationText: text,
+        notificationButtons: buttons,
+      );
+    } else {
+      await FlutterForegroundTask.startService(
+        serviceTypes: const [ForegroundServiceTypes.specialUse],
+        notificationTitle: title,
+        notificationText: text,
+        notificationButtons: buttons,
+        callback: runnerForegroundCallback,
+      );
+    }
+  }
+
+  static Future<void> stop() async {
+    if (await FlutterForegroundTask.isRunningService) {
+      await FlutterForegroundTask.stopService();
+    }
+  }
+
+  /// Reads and clears any notification-button action that was persisted
+  /// because the main isolate was dead when it was pressed. Call once on
+  /// (re)attach so a pause/skip tapped while killed still applies.
+  static Future<String?> consumePendingAction() async {
+    final action = await FlutterForegroundTask.getData<String>(
+      key: RunnerNotificationActions.pendingActionKey,
+    );
+    if (action != null) await clearPendingAction();
+    return action;
+  }
+
+  static Future<void> clearPendingAction() => FlutterForegroundTask.removeData(
+    key: RunnerNotificationActions.pendingActionKey,
+  );
+
+  static List<NotificationButton> _buttons(bool paused) => [
+    NotificationButton(
+      id: paused
+          ? RunnerNotificationActions.resume
+          : RunnerNotificationActions.pause,
+      text: paused ? 'Resume' : 'Pause',
+    ),
+    const NotificationButton(id: RunnerNotificationActions.skip, text: 'Skip'),
+    const NotificationButton(id: RunnerNotificationActions.open, text: 'Open'),
+  ];
+}
+
+===== lib/services/schedule_reminder_service.dart =====
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show ValueNotifier, kIsWeb;
+import 'package:flutter/widgets.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:workmanager/workmanager.dart';
+
+import '../data/local/hive_bootstrap.dart';
+import '../data/models/schedule.dart';
+import '../data/repositories/schedule_repository.dart';
+import 'schedule_calculator.dart';
+
+const _reminderTaskName = 'flowly.reminder';
+const _channelId = 'flowly_reminders';
+const _channelName = 'Flowly reminders';
+
+final reminderRoutineRequests = ValueNotifier<String?>(null);
+final reminderNavigatorKey = GlobalKey<NavigatorState>();
+
+bool get _isAndroid => !kIsWeb && Platform.isAndroid;
+
+@pragma('vm:entry-point')
+void scheduleCallbackDispatcher() {
+  Workmanager().executeTask((_, inputData) async {
+    WidgetsFlutterBinding.ensureInitialized();
+    final boxes = await HiveBootstrap().init();
+    final repository = HiveScheduleRepository(boxes.schedules);
+    final id = inputData?['scheduleId'] as String?;
+    if (id == null) return true;
+
+    final schedule = await repository.get(id);
+    if (schedule == null || !schedule.active) return true;
+    await ReminderScheduler.ensureNotificationsInitialized();
+    await ReminderScheduler.showReminder(schedule);
+    await ReminderScheduler.schedule(schedule);
+    await boxes.close();
+    return true;
+  });
+}
+
+class ReminderScheduler {
+  static final _notifications = FlutterLocalNotificationsPlugin();
+  static var _notificationsReady = false;
+
+  static Future<void> initialize({String? initialRoutineId}) async {
+    if (!_isAndroid) return;
+    await ensureNotificationsInitialized();
+    await Workmanager().initialize(scheduleCallbackDispatcher);
+    if (initialRoutineId != null) {
+      reminderRoutineRequests.value = initialRoutineId;
+    }
+  }
+
+  static Future<String?> consumeLaunchRoutineId() async {
+    if (!_isAndroid) return null;
+    await ensureNotificationsInitialized();
+    final details = await _notifications.getNotificationAppLaunchDetails();
+    if (details?.didNotificationLaunchApp != true) return null;
+    return details?.notificationResponse?.payload;
+  }
+
+  static Future<void> ensureNotificationsInitialized() async {
+    if (_notificationsReady) return;
+    const android = AndroidInitializationSettings('@mipmap/ic_launcher');
+    await _notifications.initialize(
+      settings: const InitializationSettings(android: android),
+      onDidReceiveNotificationResponse: (response) {
+        reminderRoutineRequests.value = response.payload;
+      },
+    );
+    final androidPlugin = _notifications
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    await androidPlugin?.requestNotificationsPermission();
+    _notificationsReady = true;
+  }
+
+  static Future<void> rescheduleAll(ScheduleRepository repository) async {
+    if (!_isAndroid) return;
+    for (final item in await repository.listActive()) {
+      await schedule(item);
+    }
+  }
+
+  static Future<void> rescheduleRoutine(
+    ScheduleRepository repository,
+    String routineId,
+  ) async {
+    if (!_isAndroid) return;
+    for (final schedule in await repository.listByRoutine(routineId)) {
+      if (schedule.active) {
+        await ReminderScheduler.schedule(schedule);
+      } else {
+        await cancel(schedule.id);
+      }
+    }
+  }
+
+  static Future<void> schedule(Schedule schedule) async {
+    if (!_isAndroid || !schedule.active) return;
+    final fireAt = nextScheduleFire(schedule, DateTime.now());
+    final delay = fireAt.difference(DateTime.now());
+    await Workmanager().registerOneOffTask(
+      schedule.id,
+      _reminderTaskName,
+      existingWorkPolicy: ExistingWorkPolicy.replace,
+      initialDelay: delay.isNegative ? Duration.zero : delay,
+      inputData: {'scheduleId': schedule.id},
+    );
+  }
+
+  static Future<void> cancel(String scheduleId) async {
+    if (!_isAndroid) return;
+    await Workmanager().cancelByUniqueName(scheduleId);
+  }
+
+  static Future<void> showReminder(Schedule schedule) async {
+    await _notifications.show(
+      id: schedule.id.hashCode,
+      title: 'Routine reminder',
+      body: 'Time to start your routine.',
+      notificationDetails: const NotificationDetails(
+        android: AndroidNotificationDetails(
+          _channelId,
+          _channelName,
+          importance: Importance.high,
+          priority: Priority.high,
+        ),
+      ),
+      payload: schedule.routineId,
+    );
+  }
+}

@@ -1,0 +1,772 @@
+# Review package: Task 3
+## New files
+lib/features/routines/routine_list_screen.dart
+
+
+===== lib/features/routines/routine_list_screen.dart =====
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../data/models/routine.dart';
+import '../../data/models/routine_step.dart';
+import '../../data/repositories/providers.dart';
+
+final routinesProvider = FutureProvider<List<Routine>>((ref) {
+  return ref.watch(routineRepositoryProvider).list();
+});
+
+final routineStepsProvider = FutureProvider.family<List<RoutineStep>, String>((
+  ref,
+  routineId,
+) {
+  return ref.watch(stepRepositoryProvider).listByRoutine(routineId);
+});
+
+class RoutineListScreen extends ConsumerWidget {
+  const RoutineListScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final routines = ref.watch(routinesProvider);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Flowly')),
+      body: SafeArea(
+        child: routines.when(
+          data: (items) => items.isEmpty
+              ? const _EmptyRoutinesView()
+              : ListView.separated(
+                  padding: const EdgeInsets.all(16),
+                  itemBuilder: (context, index) => _RoutineCard(items[index]),
+                  separatorBuilder: (_, _) => const SizedBox(height: 12),
+                  itemCount: items.length,
+                ),
+          error: (error, _) =>
+              Center(child: Text('Could not load routines: $error')),
+          loading: () => const Center(child: CircularProgressIndicator()),
+        ),
+      ),
+      floatingActionButton: routines.maybeWhen(
+        data: (items) => items.isEmpty
+            ? null
+            : FloatingActionButton.extended(
+                onPressed: () => _openEditor(context, ref),
+                icon: const Icon(Icons.add),
+                label: const Text('Create routine'),
+              ),
+        orElse: () => null,
+      ),
+    );
+  }
+}
+
+class _EmptyRoutinesView extends ConsumerWidget {
+  const _EmptyRoutinesView();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.self_improvement,
+              size: 56,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'No routines yet',
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Start blank or add a short Morning sample.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed: () => _openEditor(context, ref),
+              child: const Text('Create routine'),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton(
+              onPressed: () => _addMorningSample(ref),
+              child: const Text('Use Morning sample'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RoutineCard extends ConsumerWidget {
+  const _RoutineCard(this.routine);
+
+  final Routine routine;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final steps = ref.watch(routineStepsProvider(routine.id));
+    return Card(
+      child: ListTile(
+        minVerticalPadding: 16,
+        leading: CircleAvatar(
+          backgroundColor: _parseColor(routine.color),
+          child: Icon(_iconFor(routine.icon), color: Colors.white),
+        ),
+        title: Text(routine.name),
+        subtitle: steps.maybeWhen(
+          data: (items) => Text('${items.length} steps'),
+          orElse: () => const Text('Loading steps'),
+        ),
+        onTap: () => _openEditor(context, ref, routine),
+        trailing: IconButton(
+          tooltip: 'Delete ${routine.name}',
+          icon: const Icon(Icons.delete_outline),
+          onPressed: () => _confirmDelete(context, ref, routine),
+        ),
+      ),
+    );
+  }
+}
+
+class RoutineEditorScreen extends ConsumerStatefulWidget {
+  const RoutineEditorScreen({super.key, this.routine});
+
+  final Routine? routine;
+
+  @override
+  ConsumerState<RoutineEditorScreen> createState() =>
+      _RoutineEditorScreenState();
+}
+
+class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _nameController;
+  String _color = _colors.first.value;
+  String _icon = _icons.first.value;
+  final _steps = <_StepDraft>[];
+  final _deletedStepIds = <String>{};
+  var _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    final routine = widget.routine;
+    _nameController = TextEditingController(text: routine?.name ?? '');
+    _color = routine?.color ?? _colors.first.value;
+    _icon = routine?.icon ?? _icons.first.value;
+    _loadSteps();
+  }
+
+  Future<void> _loadSteps() async {
+    final routine = widget.routine;
+    if (routine != null) {
+      final steps = await ref
+          .read(stepRepositoryProvider)
+          .listByRoutine(routine.id);
+      _steps.addAll(steps.map(_StepDraft.fromStep));
+    }
+    if (mounted) setState(() => _loading = false);
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.routine == null ? 'Create routine' : 'Edit routine'),
+        actions: [TextButton(onPressed: _save, child: const Text('Save'))],
+      ),
+      body: SafeArea(
+        child: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : Form(
+                key: _formKey,
+                child: ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    TextFormField(
+                      controller: _nameController,
+                      decoration: const InputDecoration(labelText: 'Name'),
+                      validator: (value) =>
+                          value == null || value.trim().isEmpty
+                          ? 'Name required'
+                          : null,
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: _color,
+                      decoration: const InputDecoration(labelText: 'Color'),
+                      items: _colors
+                          .map(
+                            (color) => DropdownMenuItem(
+                              value: color.value,
+                              child: Text(color.label),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) =>
+                          setState(() => _color = value ?? _color),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: _icon,
+                      decoration: const InputDecoration(labelText: 'Icon'),
+                      items: _icons
+                          .map(
+                            (icon) => DropdownMenuItem(
+                              value: icon.value,
+                              child: Text(icon.label),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) =>
+                          setState(() => _icon = value ?? _icon),
+                    ),
+                    const SizedBox(height: 24),
+                    Row(
+                      children: [
+                        Text(
+                          'Steps',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const Spacer(),
+                        TextButton.icon(
+                          onPressed: () => _editStep(),
+                          icon: const Icon(Icons.add),
+                          label: const Text('Add step'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    if (_steps.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 24),
+                        child: Text('No steps yet. Add one when ready.'),
+                      )
+                    else
+                      ReorderableListView.builder(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        itemBuilder: (context, index) => _StepTile(
+                          key: ValueKey(_steps[index].id),
+                          step: _steps[index],
+                          onEdit: () => _editStep(index),
+                          onDelete: () => _deleteStep(index),
+                        ),
+                        itemCount: _steps.length,
+                        onReorderItem: _reorderStep,
+                      ),
+                  ],
+                ),
+              ),
+      ),
+    );
+  }
+
+  Future<void> _editStep([int? index]) async {
+    final existing = index == null ? null : _steps[index];
+    final result = await showDialog<_StepDraft>(
+      context: context,
+      builder: (context) => _StepDialog(step: existing),
+    );
+    if (result == null) return;
+    setState(() {
+      if (index == null) {
+        _steps.add(result);
+      } else {
+        _steps[index] = result;
+      }
+    });
+  }
+
+  void _deleteStep(int index) {
+    final removed = _steps.removeAt(index);
+    if (!removed.isNew) _deletedStepIds.add(removed.id);
+    setState(() {});
+  }
+
+  void _reorderStep(int oldIndex, int newIndex) {
+    setState(() {
+      final step = _steps.removeAt(oldIndex);
+      _steps.insert(newIndex, step);
+    });
+  }
+
+  Future<void> _save() async {
+    if (!_formKey.currentState!.validate()) return;
+    final now = DateTime.now().toUtc();
+    final existing = widget.routine;
+    final routineId = existing?.id ?? _newId('routine');
+    final routine = Routine(
+      id: routineId,
+      name: _nameController.text.trim(),
+      color: _color,
+      icon: _icon,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      isTemplate: existing?.isTemplate ?? false,
+    );
+    final routineRepository = ref.read(routineRepositoryProvider);
+    final stepRepository = ref.read(stepRepositoryProvider);
+    await routineRepository.save(routine);
+    for (final id in _deletedStepIds) {
+      await stepRepository.delete(id);
+    }
+    for (var index = 0; index < _steps.length; index++) {
+      final step = _steps[index];
+      await stepRepository.save(
+        RoutineStep(
+          id: step.id,
+          routineId: routineId,
+          order: index,
+          title: step.title,
+          durationSecs: step.durationSecs,
+          notes: step.notes,
+        ),
+      );
+    }
+    ref
+      ..invalidate(routinesProvider)
+      ..invalidate(routineStepsProvider(routineId));
+    if (mounted) Navigator.of(context).pop();
+  }
+}
+
+class _StepTile extends StatelessWidget {
+  const _StepTile({
+    required super.key,
+    required this.step,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final _StepDraft step;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: ListTile(
+        leading: const Icon(Icons.drag_handle),
+        title: Text(step.title),
+        subtitle: Text(
+          '${step.durationSecs}s${step.notes.isEmpty ? '' : ' • ${step.notes}'}',
+        ),
+        trailing: Wrap(
+          children: [
+            IconButton(
+              tooltip: 'Edit ${step.title}',
+              icon: const Icon(Icons.edit_outlined),
+              onPressed: onEdit,
+            ),
+            IconButton(
+              tooltip: 'Delete ${step.title}',
+              icon: const Icon(Icons.remove_circle_outline),
+              onPressed: onDelete,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StepDialog extends StatefulWidget {
+  const _StepDialog({this.step});
+
+  final _StepDraft? step;
+
+  @override
+  State<_StepDialog> createState() => _StepDialogState();
+}
+
+class _StepDialogState extends State<_StepDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _titleController;
+  late final TextEditingController _durationController;
+  late final TextEditingController _notesController;
+
+  @override
+  void initState() {
+    super.initState();
+    final step = widget.step;
+    _titleController = TextEditingController(text: step?.title ?? '');
+    _durationController = TextEditingController(
+      text: (step?.durationSecs ?? 60).toString(),
+    );
+    _notesController = TextEditingController(text: step?.notes ?? '');
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _durationController.dispose();
+    _notesController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.step == null ? 'Add step' : 'Edit step'),
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              controller: _titleController,
+              decoration: const InputDecoration(labelText: 'Title'),
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Title required'
+                  : null,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _durationController,
+              decoration: const InputDecoration(labelText: 'Duration seconds'),
+              keyboardType: TextInputType.number,
+              validator: (value) {
+                final parsed = int.tryParse(value ?? '');
+                if (parsed == null || parsed <= 0) {
+                  return 'Enter seconds over 0';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _notesController,
+              decoration: const InputDecoration(labelText: 'Notes'),
+              maxLines: 2,
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (!_formKey.currentState!.validate()) return;
+            Navigator.of(context).pop(
+              _StepDraft(
+                id: widget.step?.id ?? _newId('step'),
+                title: _titleController.text.trim(),
+                durationSecs: int.parse(_durationController.text),
+                notes: _notesController.text.trim(),
+                isNew: widget.step?.isNew ?? true,
+              ),
+            );
+          },
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
+class _StepDraft {
+  const _StepDraft({
+    required this.id,
+    required this.title,
+    required this.durationSecs,
+    required this.notes,
+    required this.isNew,
+  });
+
+  factory _StepDraft.fromStep(RoutineStep step) => _StepDraft(
+    id: step.id,
+    title: step.title,
+    durationSecs: step.durationSecs,
+    notes: step.notes,
+    isNew: false,
+  );
+
+  final String id;
+  final String title;
+  final int durationSecs;
+  final String notes;
+  final bool isNew;
+}
+
+class _Choice {
+  const _Choice(this.label, this.value);
+
+  final String label;
+  final String value;
+}
+
+const _colors = [
+  _Choice('Teal', '#0EA5A4'),
+  _Choice('Blue', '#2563EB'),
+  _Choice('Green', '#16A34A'),
+  _Choice('Orange', '#F97316'),
+];
+
+const _icons = [
+  _Choice('Sunny', 'sunny'),
+  _Choice('Home', 'home'),
+  _Choice('Walk', 'walk'),
+  _Choice('Checklist', 'checklist'),
+];
+
+Future<void> _openEditor(
+  BuildContext context,
+  WidgetRef ref, [
+  Routine? routine,
+]) async {
+  await Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => RoutineEditorScreen(routine: routine),
+    ),
+  );
+  ref.invalidate(routinesProvider);
+  if (routine != null) ref.invalidate(routineStepsProvider(routine.id));
+}
+
+Future<void> _confirmDelete(
+  BuildContext context,
+  WidgetRef ref,
+  Routine routine,
+) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Delete routine?'),
+      content: Text('Delete ${routine.name} and its steps?'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(context).colorScheme.error,
+            foregroundColor: Theme.of(context).colorScheme.onError,
+          ),
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Delete'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true) return;
+  final stepRepository = ref.read(stepRepositoryProvider);
+  final routineRepository = ref.read(routineRepositoryProvider);
+  final steps = await stepRepository.listByRoutine(routine.id);
+  for (final step in steps) {
+    await stepRepository.delete(step.id);
+  }
+  await routineRepository.delete(routine.id);
+  ref
+    ..invalidate(routinesProvider)
+    ..invalidate(routineStepsProvider(routine.id));
+}
+
+Future<void> _addMorningSample(WidgetRef ref) async {
+  final now = DateTime.now().toUtc();
+  final routineId = _newId('routine');
+  await ref
+      .read(routineRepositoryProvider)
+      .save(
+        Routine(
+          id: routineId,
+          name: 'Morning',
+          color: '#0EA5A4',
+          icon: 'sunny',
+          createdAt: now,
+          updatedAt: now,
+          isTemplate: false,
+        ),
+      );
+  final stepRepository = ref.read(stepRepositoryProvider);
+  for (final step in [
+    const ('Hydrate', 60, 'Drink water.'),
+    const ('Stretch', 180, 'Wake up gently.'),
+    const ('Plan day', 300, 'Pick the next clear action.'),
+  ].indexed) {
+    await stepRepository.save(
+      RoutineStep(
+        id: _newId('step'),
+        routineId: routineId,
+        order: step.$1,
+        title: step.$2.$1,
+        durationSecs: step.$2.$2,
+        notes: step.$2.$3,
+      ),
+    );
+  }
+  ref
+    ..invalidate(routinesProvider)
+    ..invalidate(routineStepsProvider(routineId));
+}
+
+IconData _iconFor(String value) {
+  return switch (value) {
+    'home' => Icons.home_outlined,
+    'walk' => Icons.directions_walk,
+    'checklist' => Icons.checklist,
+    _ => Icons.wb_sunny_outlined,
+  };
+}
+
+Color _parseColor(String value) {
+  final hex = value.replaceFirst('#', '');
+  final parsed = int.tryParse(hex, radix: 16);
+  if (parsed == null) return const Color(0xFF0EA5A4);
+  return Color(0xFF000000 | parsed);
+}
+
+String _newId(String prefix) =>
+    '$prefix-${DateTime.now().microsecondsSinceEpoch}';
+
+## Likely modified
+
+===== lib/app.dart =====
+import 'package:flutter/material.dart';
+
+import 'core/theme/app_theme.dart';
+import 'features/routines/routine_list_screen.dart';
+
+class FlowlyApp extends StatelessWidget {
+  const FlowlyApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Flowly',
+      theme: AppTheme.light,
+      darkTheme: AppTheme.dark,
+      themeMode: ThemeMode.system,
+      home: const RoutineListScreen(),
+    );
+  }
+}
+
+===== lib/main.dart =====
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'app.dart';
+import 'data/local/hive_bootstrap.dart';
+import 'data/repositories/providers.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final boxes = await HiveBootstrap().init();
+  runApp(
+    ProviderScope(
+      overrides: [flowlyBoxesProvider.overrideWithValue(boxes)],
+      child: const FlowlyApp(),
+    ),
+  );
+}
+
+===== pubspec.yaml =====
+name: flowly
+description: "A new Flutter project."
+# The following line prevents the package from being accidentally published to
+# pub.dev using `flutter pub publish`. This is preferred for private packages.
+publish_to: 'none' # Remove this line if you wish to publish to pub.dev
+
+# The following defines the version and build number for your application.
+# A version number is three numbers separated by dots, like 1.2.43
+# followed by an optional build number separated by a +.
+# Both the version and the builder number may be overridden in flutter
+# build by specifying --build-name and --build-number, respectively.
+# In Android, build-name is used as versionName while build-number used as versionCode.
+# Read more about Android versioning at https://developer.android.com/studio/publish/versioning
+# In iOS, build-name is used as CFBundleShortVersionString while build-number is used as CFBundleVersion.
+# Read more about iOS versioning at
+# https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
+# In Windows, build-name is used as the major, minor, and patch parts
+# of the product and file versions while build-number is used as the build suffix.
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.7
+
+# Dependencies specify other packages that your package needs in order to work.
+# To automatically upgrade your package dependencies to the latest versions
+# consider running `flutter pub upgrade --major-versions`. Alternatively,
+# dependencies can be manually updated by changing the version numbers below to
+# the latest version available on pub.dev. To see which dependencies have newer
+# versions available, run `flutter pub outdated`.
+dependencies:
+  flutter:
+    sdk: flutter
+
+  flutter_riverpod: ^3.0.3
+
+  # The following adds the Cupertino Icons font to your application.
+  # Use with the CupertinoIcons class for iOS style icons.
+  cupertino_icons: ^1.0.8
+  hive: ^2.2.3
+  hive_flutter: ^1.1.0
+  flutter_secure_storage: ^11.2.0
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  # The "flutter_lints" package below contains a set of recommended lints to
+  # encourage good coding practices. The lint set provided by the package is
+  # activated in the `analysis_options.yaml` file located at the root of your
+  # package. See that file for information about deactivating specific lint
+  # rules and activating additional ones.
+  flutter_lints: ^6.0.0
+
+# For information on the generic Dart part of this file, see the
+# following page: https://dart.dev/tools/pub/pubspec
+
+# The following section is specific to Flutter packages.
+flutter:
+
+  # The following line ensures that the Material Icons font is
+  # included with your application, so that you can use the icons in
+  # the material Icons class.
+  uses-material-design: true
+
+  # To add assets to your application, add an assets section, like this:
+  # assets:
+  #   - images/a_dot_burr.jpeg
+  #   - images/a_dot_ham.jpeg
+
+  # An image asset can refer to one or more resolution-specific "variants", see
+  # https://flutter.dev/to/resolution-aware-images
+
+  # For details regarding adding assets from package dependencies, see
+  # https://flutter.dev/to/asset-from-package
+
+  # To add custom fonts to your application, add a fonts section here,
+  # in this "flutter" section. Each entry in this list should have a
+  # "family" key with the font family name, and a "fonts" key with a
+  # list giving the asset and other descriptors for the font. For
+  # example:
+  # fonts:
+  #   - family: Schyler
+  #     fonts:
+  #       - asset: fonts/Schyler-Regular.ttf
+  #       - asset: fonts/Schyler-Italic.ttf
+  #         style: italic
+  #   - family: Trajan Pro
+  #     fonts:
+  #       - asset: fonts/TrajanPro.ttf
+  #       - asset: fonts/TrajanPro_Bold.ttf
+  #         weight: 700
+  #
+  # For details regarding fonts from package dependencies,
+  # see https://flutter.dev/to/font-from-package

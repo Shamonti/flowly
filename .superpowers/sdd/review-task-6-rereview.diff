@@ -1,0 +1,567 @@
+# Task 6 re-review
+
+===== lib/features/settings/settings_screen.dart =====
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:share_plus/share_plus.dart';
+
+import '../../core/app_info.dart';
+import '../../data/repositories/providers.dart';
+import '../../services/backup_service.dart';
+import '../../services/delete_all_service.dart';
+import '../../services/import_validator.dart';
+import '../routines/routine_list_screen.dart' show routinesProvider;
+import 'settings_controller.dart';
+
+const _deleteConfirmPhrase = 'DELETE';
+
+class SettingsScreen extends ConsumerWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final themeMode = ref.watch(themeModeProvider);
+    final ttsMuted = ref.watch(ttsMutedProvider);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings')),
+      body: SafeArea(
+        child: ListView(
+          children: [
+            const _SectionHeader('Appearance'),
+            RadioGroup<ThemeMode>(
+              groupValue: themeMode,
+              onChanged: (mode) {
+                if (mode != null) {
+                  ref.read(themeModeProvider.notifier).setThemeMode(mode);
+                }
+              },
+              child: const Column(
+                children: [
+                  RadioListTile<ThemeMode>(
+                    title: Text('System default'),
+                    value: ThemeMode.system,
+                  ),
+                  RadioListTile<ThemeMode>(
+                    title: Text('Light'),
+                    value: ThemeMode.light,
+                  ),
+                  RadioListTile<ThemeMode>(
+                    title: Text('Dark'),
+                    value: ThemeMode.dark,
+                  ),
+                ],
+              ),
+            ),
+            const Divider(),
+            const _SectionHeader('Voice guidance'),
+            SwitchListTile(
+              title: const Text('Mute voice guidance'),
+              value: ttsMuted,
+              onChanged: (value) =>
+                  ref.read(ttsMutedProvider.notifier).setMuted(value),
+            ),
+            const Divider(),
+            const _SectionHeader('Backup'),
+            ListTile(
+              leading: const Icon(Icons.upload_outlined),
+              title: const Text('Export data'),
+              subtitle: const Text('Save a JSON backup of your routines.'),
+              onTap: () => _exportData(context, ref),
+            ),
+            ListTile(
+              leading: const Icon(Icons.download_outlined),
+              title: const Text('Import data'),
+              subtitle: const Text('Restore routines from a JSON backup.'),
+              onTap: () => _importData(context, ref),
+            ),
+            const Divider(),
+            const _SectionHeader('Danger zone'),
+            ListTile(
+              leading: Icon(
+                Icons.delete_forever_outlined,
+                color: Theme.of(context).colorScheme.error,
+              ),
+              title: Text(
+                'Delete all data',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+              subtitle: const Text(
+                'Removes every routine, step, reminder, and history entry.',
+              ),
+              onTap: () => _deleteAll(context, ref),
+            ),
+            const Divider(),
+            const _SectionHeader('About'),
+            const ListTile(
+              leading: Icon(Icons.info_outline),
+              title: Text('App version'),
+              subtitle: Text(kAppVersion),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader(this.title);
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+      child: Text(title, style: Theme.of(context).textTheme.titleMedium),
+    );
+  }
+}
+
+BackupService _backupService(WidgetRef ref) => BackupService(
+  routineRepository: ref.read(routineRepositoryProvider),
+  stepRepository: ref.read(stepRepositoryProvider),
+  scheduleRepository: ref.read(scheduleRepositoryProvider),
+);
+
+Future<void> _exportData(BuildContext context, WidgetRef ref) async {
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    final service = _backupService(ref);
+    final data = await service.buildExportMap();
+    final file = await service.writeExportFile(data);
+    await SharePlus.instance.share(
+      ShareParams(files: [XFile(file.path)], text: 'Flowly backup'),
+    );
+  } catch (_) {
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Export failed. Please try again.')),
+    );
+  }
+}
+
+Future<void> _importData(BuildContext context, WidgetRef ref) async {
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    final picked = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: ['json'],
+    );
+    final path = picked?.path;
+    if (path == null) return;
+
+    final file = File(path);
+    final length = await file.length();
+    if (length > kMaxImportJsonBytes) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('That file is larger than 2MB.')),
+      );
+      return;
+    }
+    final bytes = await file.readAsBytes();
+    final result = validateImport(bytes);
+
+    if (!context.mounted) return;
+    if (!result.ok) {
+      await _showErrorsDialog(context, result.errors);
+      return;
+    }
+
+    final confirmed = await _showPreviewDialog(context, result.preview);
+    if (confirmed != true) return;
+
+    final service = _backupService(ref);
+    final count = await service.commitImport(result.bundle!);
+    ref.invalidate(routinesProvider);
+    messenger.showSnackBar(
+      SnackBar(content: Text('Imported $count routine(s).')),
+    );
+  } catch (_) {
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Import failed. Please try again.')),
+    );
+  }
+}
+
+Future<void> _showErrorsDialog(BuildContext context, List<String> errors) {
+  return showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Could not import file'),
+      content: SingleChildScrollView(child: Text(errors.join('\n'))),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('OK'),
+        ),
+      ],
+    ),
+  );
+}
+
+Future<bool?> _showPreviewDialog(
+  BuildContext context,
+  List<ImportPreviewItem> preview,
+) {
+  return showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Import preview'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'This adds ${preview.length} routine(s) without touching your existing data:',
+            ),
+            const SizedBox(height: 8),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: preview.length,
+                itemBuilder: (context, index) {
+                  final item = preview[index];
+                  return ListTile(
+                    dense: true,
+                    title: Text(item.name),
+                    trailing: Text('${item.stepCount} steps'),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Import'),
+        ),
+      ],
+    ),
+  );
+}
+
+Future<void> _deleteAll(BuildContext context, WidgetRef ref) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => const _DeleteAllDialog(),
+  );
+  if (confirmed != true) return;
+
+  final service = DeleteAllService(
+    boxes: ref.read(flowlyBoxesProvider),
+    scheduleRepository: ref.read(scheduleRepositoryProvider),
+    sessionRepository: ref.read(sessionRepositoryProvider),
+  );
+  await service.run();
+  ref.invalidate(routinesProvider);
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context)
+      .showSnackBar(const SnackBar(content: Text('All local data deleted.')));
+}
+
+class _DeleteAllDialog extends StatefulWidget {
+  const _DeleteAllDialog();
+
+  @override
+  State<_DeleteAllDialog> createState() => _DeleteAllDialogState();
+}
+
+class _DeleteAllDialogState extends State<_DeleteAllDialog> {
+  final _controller = TextEditingController();
+  var _canConfirm = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Delete all data?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text(
+            'This permanently deletes every routine, step, reminder, and '
+            'history entry on this device. This cannot be undone.',
+          ),
+          const SizedBox(height: 12),
+          Text('Type $_deleteConfirmPhrase to confirm:'),
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            onChanged: (value) =>
+                setState(() => _canConfirm = value == _deleteConfirmPhrase),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(context).colorScheme.error,
+            foregroundColor: Theme.of(context).colorScheme.onError,
+          ),
+          onPressed: _canConfirm ? () => Navigator.of(context).pop(true) : null,
+          child: const Text('Delete everything'),
+        ),
+      ],
+    );
+  }
+}
+
+===== lib/services/backup_service.dart =====
+// Export/import I/O: turns repository data into export JSON and back.
+// Validation of untrusted import bytes lives in import_validator.dart;
+// this file only ever writes media using UUIDs it generates itself, never
+// anything from the import file, so a validated bundle is safe to commit.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
+
+import '../data/models/routine.dart';
+import '../data/models/routine_step.dart';
+import '../data/models/schedule.dart';
+import '../data/repositories/routine_repository.dart';
+import '../data/repositories/schedule_repository.dart';
+import '../data/repositories/step_repository.dart';
+import 'import_validator.dart';
+import 'schedule_reminder_service.dart';
+
+const _uuid = Uuid();
+const kExportSchemaVersion = 1;
+
+class BackupService {
+  BackupService({
+    required this.routineRepository,
+    required this.stepRepository,
+    required this.scheduleRepository,
+  });
+
+  final RoutineRepository routineRepository;
+  final StepRepository stepRepository;
+  final ScheduleRepository scheduleRepository;
+
+  /// Builds the exportable map: routines with nested steps/schedules, plus
+  /// a `media` map of base64-encoded bytes for any step media that exists
+  /// under the app documents directory, so the export is self-contained.
+  Future<Map<String, Object?>> buildExportMap() async {
+    final appDocsPath = (await getApplicationDocumentsDirectory()).path;
+    final media = <String, Object?>{};
+    final routinesJson = <Object?>[];
+
+    for (final routine in await routineRepository.list()) {
+      final steps = await stepRepository.listByRoutine(routine.id);
+      final schedules = await scheduleRepository.listByRoutine(routine.id);
+      final stepsJson = <Object?>[];
+      for (final step in steps) {
+        final stepMap = <String, Object?>{
+          'order': step.order,
+          'title': step.title,
+          'durationSecs': step.durationSecs,
+          'notes': step.notes,
+          'isBreak': step.isBreak,
+        };
+        final audio = await _embedMedia(step.audioPath, appDocsPath, media);
+        if (audio != null) stepMap['audio'] = audio;
+        final image = await _embedMedia(step.imagePath, appDocsPath, media);
+        if (image != null) stepMap['image'] = image;
+        stepsJson.add(stepMap);
+      }
+      routinesJson.add({
+        'name': routine.name,
+        'color': routine.color,
+        'icon': routine.icon,
+        'isTemplate': routine.isTemplate,
+        'steps': stepsJson,
+        'schedules': schedules
+            .map(
+              (schedule) => {
+                'timeOfDay': schedule.timeOfDay,
+                'repeatPattern': schedule.repeatPattern,
+                'active': schedule.active,
+              },
+            )
+            .toList(),
+      });
+    }
+
+    return {
+      'schemaVersion': kExportSchemaVersion,
+      'exportedAt': DateTime.now().toUtc().toIso8601String(),
+      'routines': routinesJson,
+      'media': media,
+    };
+  }
+
+  Future<Map<String, Object?>?> _embedMedia(
+    String? relativePath,
+    String appDocsPath,
+    Map<String, Object?> media,
+  ) async {
+    if (relativePath == null) return null;
+    final file = File('$appDocsPath/$relativePath');
+    if (!await file.exists()) return null;
+    final bytes = await file.readAsBytes();
+    if (bytes.length > kMaxMediaBytes) return null;
+    final key = 'm${media.length}';
+    media[key] = base64Encode(bytes);
+    return {'path': relativePath, 'mediaKey': key};
+  }
+
+  /// Writes the export JSON to a shareable temp file and returns its path.
+  Future<File> writeExportFile(Map<String, Object?> data) async {
+    final tempDir = await getTemporaryDirectory();
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final file = File('${tempDir.path}/flowly-export-$stamp.json');
+    await file.writeAsString(jsonEncode(data));
+    return file;
+  }
+
+  /// Commits an already-validated bundle. Always creates brand-new
+  /// routines/steps/schedules with fresh UUIDs: existing data is never
+  /// looked up or overwritten.
+  Future<int> commitImport(ImportBundle bundle) async {
+    final appDocsPath = (await getApplicationDocumentsDirectory()).path;
+    final mediaDir = Directory('$appDocsPath/media');
+    if (!await mediaDir.exists()) {
+      await mediaDir.create(recursive: true);
+    }
+    final now = DateTime.now().toUtc();
+    final createdRoutineIds = <String>[];
+    final createdStepIds = <String>[];
+    final createdScheduleIds = <String>[];
+    final createdMediaFiles = <File>[];
+
+    try {
+      for (final routine in bundle.routines) {
+        final routineId = _uuid.v4();
+        await routineRepository.save(
+          Routine(
+            id: routineId,
+            name: routine.name,
+            color: routine.color,
+            icon: routine.icon,
+            createdAt: now,
+            updatedAt: now,
+            isTemplate: routine.isTemplate,
+          ),
+        );
+        createdRoutineIds.add(routineId);
+        for (final step in routine.steps) {
+          final stepId = _uuid.v4();
+          final audioPath = await _writeMedia(
+            mediaDir,
+            step.audio,
+            createdMediaFiles,
+          );
+          final imagePath = await _writeMedia(
+            mediaDir,
+            step.image,
+            createdMediaFiles,
+          );
+          await stepRepository.save(
+            RoutineStep(
+              id: stepId,
+              routineId: routineId,
+              order: step.order,
+              title: step.title,
+              durationSecs: step.durationSecs,
+              notes: step.notes,
+              audioPath: audioPath,
+              imagePath: imagePath,
+              isBreak: step.isBreak,
+            ),
+          );
+          createdStepIds.add(stepId);
+        }
+        for (final schedule in routine.schedules) {
+          final scheduleId = _uuid.v4();
+          await scheduleRepository.save(
+            Schedule(
+              id: scheduleId,
+              routineId: routineId,
+              timeOfDay: schedule.timeOfDay,
+              repeatPattern: schedule.repeatPattern,
+              active: schedule.active,
+            ),
+          );
+          createdScheduleIds.add(scheduleId);
+        }
+        await ReminderScheduler.rescheduleRoutine(
+          scheduleRepository,
+          routineId,
+        );
+      }
+      return bundle.routines.length;
+    } catch (_) {
+      await _rollbackCreatedImport(
+        routineIds: createdRoutineIds,
+        stepIds: createdStepIds,
+        scheduleIds: createdScheduleIds,
+        mediaFiles: createdMediaFiles,
+      );
+      rethrow;
+    }
+  }
+
+  Future<String?> _writeMedia(
+    Directory mediaDir,
+    ImportMedia? media,
+    List<File> createdMediaFiles,
+  ) async {
+    if (media == null) return null;
+    final filename = '${_uuid.v4()}.${media.extension}';
+    final file = File('${mediaDir.path}/$filename');
+    await file.writeAsBytes(media.bytes);
+    createdMediaFiles.add(file);
+    return 'media/$filename';
+  }
+
+  Future<void> _rollbackCreatedImport({
+    required List<String> routineIds,
+    required List<String> stepIds,
+    required List<String> scheduleIds,
+    required List<File> mediaFiles,
+  }) async {
+    for (final scheduleId in scheduleIds.reversed) {
+      try {
+        await ReminderScheduler.cancel(scheduleId);
+        await scheduleRepository.delete(scheduleId);
+      } catch (_) {}
+    }
+    for (final stepId in stepIds.reversed) {
+      try {
+        await stepRepository.delete(stepId);
+      } catch (_) {}
+    }
+    for (final routineId in routineIds.reversed) {
+      try {
+        await routineRepository.delete(routineId);
+      } catch (_) {}
+    }
+    for (final file in mediaFiles.reversed) {
+      try {
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+    }
+  }
+}

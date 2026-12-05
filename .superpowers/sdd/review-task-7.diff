@@ -1,0 +1,392 @@
+# Review Task 7
+
+===== documentation/SECURITY.md =====
+# Flowly Security
+
+## Scope
+
+Flowly MVP is local-only. It has no account system, no cloud sync, no Firebase or Supabase backend, no analytics SDK, and no in-app purchase flow. Security work focuses on protecting local routine data, keeping timer behavior predictable, and treating imported files as untrusted input.
+
+## Threat Model
+
+Primary risks:
+
+- Local data disclosure if the device backup or app storage is copied.
+- Malicious or malformed JSON import files.
+- Path traversal or unsafe media writes from imported data.
+- Accidental destructive actions by the user.
+- Background timer drift after screen off, process kill, or missed ticks.
+- Permission misuse for notifications and foreground services.
+- Sensitive information appearing in release logs.
+
+Out of scope for the MVP:
+
+- Remote account takeover.
+- Cloud storage authorization.
+- Server-side tenant isolation.
+- Payment fraud.
+- Analytics consent and telemetry pipelines.
+
+## Shipped Mitigations
+
+- **Encrypted local storage:** Hive boxes are opened with `HiveAesCipher`.
+- **Secure key storage:** The Hive AES key is generated once and stored with `flutter_secure_storage`.
+- **Import validation before write:** JSON imports are parsed and structurally validated before any routine, step, schedule, or media file is created.
+- **Import size cap:** JSON import is rejected above 2MB.
+- **Media sandbox:** Imported media is written only under app documents in `media/{uuid}.ext`.
+- **Traversal rejection:** Import validation rejects unsafe media paths such as `../`.
+- **No silent overwrite:** Imports create new routine, step, and schedule IDs. Existing data is not overwritten.
+- **Rollback on failed import:** If an import write fails after partial creation, newly created records and media are removed.
+- **Destructive confirmations:** Routine delete, session end, and delete-all require explicit confirmation. Delete-all requires typing `DELETE`.
+- **Delete-all coverage:** Delete-all removes routines, steps, schedules, history, active session state, reminders, and imported media. Settings and the encryption key remain.
+- **Foreground service visibility:** Active timers run with a foreground notification and Pause/Skip controls.
+- **Reminder safety:** Scheduled reminder notifications open a start prompt. They do not auto-start a routine without user confirmation.
+- **Release log posture:** Do not add routine titles, notes, paths, or imported JSON contents to release logs.
+
+## Permission Use
+
+- `POST_NOTIFICATIONS` is used for routine reminders and active timer controls.
+- `FOREGROUND_SERVICE_SPECIAL_USE` is used to keep active routine timers visible and controllable while the app is backgrounded.
+- The MVP does not request network, contacts, calendar, account, payment, or location permissions.
+
+## Manual Security Checks
+
+- Try importing invalid JSON, oversized JSON, unsupported schema versions, and media paths with `../`.
+- Confirm import preview appears before write.
+- Confirm routine delete, session end, and delete-all require explicit confirmation.
+- Confirm delete-all removes routines, history, schedules, session state, and imported media.
+- Confirm release builds do not log routine names, notes, media paths, or import payloads.
+
+===== documentation/ARCHITECTURE.md =====
+# Flowly Architecture
+
+## Product Shape
+
+Flowly MVP is an Android-only, local-first Flutter app. It stores routines, steps, reminders, history, settings, and active session state on device. No backend, account, cloud sync, analytics, or purchase layer ships in the MVP.
+
+## Layers
+
+```mermaid
+flowchart TB
+    UI[Flutter screens and widgets]
+    State[Riverpod providers and controllers]
+    Repos[Repository interfaces]
+    Services[Platform and domain services]
+    Hive[Encrypted Hive boxes]
+    Android[Android foreground service, notifications, WorkManager]
+
+    UI --> State
+    State --> Repos
+    State --> Services
+    Repos --> Hive
+    Services --> Hive
+    Services --> Android
+```
+
+## Key Boxes and Repositories
+
+- `FlowlyBoxes` owns Hive boxes for routines, steps, schedules, history, and meta.
+- `HiveBootstrap` registers adapters, reads or creates the AES key, opens encrypted boxes, and records schema version.
+- `RoutineRepository`, `StepRepository`, `ScheduleRepository`, `HistoryRepository`, `SessionRepository`, and `SettingsRepository` isolate the UI from Hive details.
+- `flowlyBoxesProvider` is the root dependency override used by `main.dart`, tests, and integration tests.
+
+## Runner Flow
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant RunnerScreen
+    participant SessionController
+    participant SessionRepo
+    participant HistoryRepo
+    participant ForegroundService
+
+    User->>RunnerScreen: Start routine
+    RunnerScreen->>SessionController: start(routineId, steps)
+    SessionController->>SessionRepo: save active session
+    RunnerScreen->>ForegroundService: start/update notification
+    RunnerScreen->>SessionController: tick each second
+    SessionController->>SessionController: reconcile wall-clock stepEndsAt
+    User->>RunnerScreen: Pause, Resume, or Next
+    RunnerScreen->>SessionController: pause/resume/skip
+    SessionController->>SessionRepo: save active state
+    SessionController->>HistoryRepo: save completion
+    SessionController->>SessionRepo: clear active session
+    RunnerScreen->>ForegroundService: stop notification
+```
+
+Timer state uses `stepEndsAt` epoch milliseconds. The app does not rely on counting ticks, so missed ticks after backgrounding, screen-off, or process restore reconcile against wall-clock time.
+
+## Reminder Flow
+
+```mermaid
+sequenceDiagram
+    participant Editor
+    participant ReminderScheduler
+    participant WorkManager
+    participant Notification
+    participant App
+
+    Editor->>ReminderScheduler: rescheduleRoutine()
+    ReminderScheduler->>WorkManager: register one-off reminder task
+    WorkManager->>ReminderScheduler: execute callback at due time
+    ReminderScheduler->>Notification: show local reminder
+    Notification->>App: launch with routineId payload
+    App->>RunnerScreen: open routine start prompt
+```
+
+Reminder notifications open the runner in confirmation mode. They do not auto-start routines.
+
+## Import and Export Flow
+
+- `BackupService.buildExportMap()` reads routines, steps, schedules, and supported media under app documents.
+- `validateImport()` checks schema, sizes, field types, media extensions, base64 data, and unsafe paths before write.
+- `BackupService.commitImport()` creates fresh IDs and writes new records. Existing records are not overwritten.
+- On failure, `commitImport()` rolls back records and media created during that import attempt.
+
+## Deletion Flow
+
+`DeleteAllService` cancels reminders, clears active session state, clears routine, step, schedule, and history boxes, and deletes the app documents `media` directory. It leaves settings and the Hive encryption key intact.
+
+===== documentation/TESTING.md =====
+# Flowly Testing
+
+## Automated Checks
+
+Use the project Flutter SDK:
+
+```bash
+export PATH="/d/PROJECTS/tools/flutter/bin:$PATH"
+flutter pub get
+flutter analyze
+flutter test
+```
+
+Integration tests are under `integration_test/`:
+
+```bash
+export PATH="/d/PROJECTS/tools/flutter/bin:$PATH"
+flutter test integration_test
+```
+
+For an Android emulator or device:
+
+```bash
+export PATH="/d/PROJECTS/tools/flutter/bin:$PATH"
+flutter test integration_test -d <device-id>
+```
+
+## Coverage by Test Type
+
+- **Unit tests:** Models, Hive repositories, import validation, backup rollback, history stats, schedule calculator, runner task handler, and session controller timing.
+- **Widget tests:** Routine list, create flow, delete confirmation, history screen, restored session startup, reminder startup, and runner screen controls.
+- **Integration tests:** Create a routine, add two short steps, complete a run through the session controller, verify history, export, clear local data, import, and verify restoration.
+
+## Device Checklist
+
+Run these on a physical Android device before release:
+
+- **Screen off timer:** Start a two-step routine, turn the screen off for longer than the first step, turn the screen on, and confirm the runner advances by wall-clock time.
+- **Kill restore:** Start a routine, kill the app process, reopen from launcher or notification, and confirm the active runner restores or completes correctly.
+- **Reboot reminder:** Add an active reminder, reboot the device, and confirm reminder scheduling is restored.
+- **Foreground controls:** Use notification Pause, Resume, and Skip while the app is backgrounded.
+- **Delete all:** Create routines, history, reminder, and imported media, then run delete-all and confirm local data is gone.
+- **Import validation:** Try invalid JSON, a file larger than 2MB, unsupported schema, path traversal, and valid backup import.
+- **TalkBack:** Navigate routine list, editor, runner, settings, import preview, and destructive dialogs with TalkBack enabled.
+- **Permissions:** Fresh install on Android 13 or later, start a routine, and confirm notification permission rationale and OS prompt are understandable.
+
+## Notes
+
+Device and emulator availability determines whether `integration_test` can run in CI or local automation. If no Android target is available, keep the integration test code in place and record the skipped device run in the task report.
+
+===== integration_test/flowly_happy_paths_test.dart =====
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flowly/app.dart';
+import 'package:flowly/data/local/hive_bootstrap.dart';
+import 'package:flowly/data/repositories/history_repository.dart';
+import 'package:flowly/data/repositories/providers.dart';
+import 'package:flowly/data/repositories/routine_repository.dart';
+import 'package:flowly/data/repositories/schedule_repository.dart';
+import 'package:flowly/data/repositories/session_repository.dart';
+import 'package:flowly/data/repositories/step_repository.dart';
+import 'package:flowly/features/runner/runner_models.dart';
+import 'package:flowly/features/runner/session_controller.dart';
+import 'package:flowly/services/backup_service.dart';
+import 'package:flowly/services/delete_all_service.dart';
+import 'package:flowly/services/import_validator.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hive/hive.dart';
+import 'package:integration_test/integration_test.dart';
+
+class _FakeSecureKeyStore implements SecureKeyStore {
+  String? value;
+
+  @override
+  Future<String?> readHiveKey() async => value;
+
+  @override
+  Future<void> writeHiveKey(String key) async => value = key;
+}
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  late Directory dir;
+  late FlowlyBoxes boxes;
+  late HiveRoutineRepository routines;
+  late HiveStepRepository steps;
+  late HiveScheduleRepository schedules;
+  late HiveHistoryRepository history;
+  late HiveSessionRepository sessions;
+
+  Future<void> pumpFlowly(WidgetTester tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [flowlyBoxesProvider.overrideWithValue(boxes)],
+        child: const FlowlyApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> addStep(
+    WidgetTester tester,
+    String title,
+    String durationSecs,
+  ) async {
+    await tester.tap(find.text('Add step'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextFormField, 'Title'), title);
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Duration seconds'),
+      durationSecs,
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+  }
+
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('flowly_integration_test_');
+    boxes = await HiveBootstrap(keyStore: _FakeSecureKeyStore())
+        .init(path: dir.path);
+    routines = HiveRoutineRepository(boxes.routines);
+    steps = HiveStepRepository(boxes.steps);
+    schedules = HiveScheduleRepository(boxes.schedules);
+    history = HiveHistoryRepository(boxes.history);
+    sessions = HiveSessionRepository(boxes.meta);
+  });
+
+  tearDown(() async {
+    await Hive.close();
+    await dir.delete(recursive: true);
+  });
+
+  testWidgets('create run history export clear import restore', (tester) async {
+    await pumpFlowly(tester);
+
+    await tester.tap(find.text('Create routine'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Name'),
+      'Flow Test',
+    );
+    await addStep(tester, 'Brush', '1');
+    await addStep(tester, 'Rinse', '1');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    final routine = (await routines.list()).single;
+    final savedSteps = await steps.listByRoutine(routine.id);
+    expect(savedSteps.map((step) => step.title), ['Brush', 'Rinse']);
+
+    final container = ProviderContainer(
+      overrides: [flowlyBoxesProvider.overrideWithValue(boxes)],
+    );
+    addTearDown(container.dispose);
+    final notifier = container.read(sessionControllerProvider.notifier);
+    notifier.start(
+      routine.id,
+      savedSteps
+          .map(
+            (step) => RunnerStep(
+              stepId: step.id,
+              title: step.title,
+              durationSecs: step.durationSecs,
+              isBreak: step.isBreak,
+            ),
+          )
+          .toList(),
+    );
+    notifier.skip();
+    notifier.skip();
+    await tester.pump();
+    expect((await history.list()).single.stepsCompleted, 2);
+
+    await pumpFlowly(tester);
+    await tester.tap(find.byTooltip('History'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Completed ${routine.id}'), findsOneWidget);
+
+    final backup = BackupService(
+      routineRepository: routines,
+      stepRepository: steps,
+      scheduleRepository: schedules,
+    );
+    final export = await backup.buildExportMap();
+    await DeleteAllService(
+      boxes: boxes,
+      scheduleRepository: schedules,
+      sessionRepository: sessions,
+    ).run();
+    expect(await routines.list(), isEmpty);
+
+    final result = validateImport(
+      Uint8List.fromList(utf8.encode(jsonEncode(export))),
+    );
+    expect(result.ok, isTrue);
+    expect(await backup.commitImport(result.bundle!), 1);
+
+    await pumpFlowly(tester);
+    expect(find.text('Flow Test'), findsOneWidget);
+    expect(find.text('2 steps'), findsOneWidget);
+  });
+}
+
+===== deep-research excerpt (cloud deferred markers) =====
+2:This SRS outlines the Flowly MVP: a Flutter Android app that replicates the core **timed routine** experience of Routinery/FlowStack while allowing unlimited local routines and steps. The MVP is a local-only product with step-by-step timers, foreground-service-backed background execution, scheduling reminders, local history, JSON import/export, and a minimal light/dark UI. Cloud sync, user accounts, in-app purchases, and analytics are explicitly deferred. Key technical choices for the shipped MVP are Flutter, Riverpod, encrypted Hive storage, `flutter_secure_storage` for the Hive key, `flutter_foreground_task` for active timers, `workmanager` plus local notifications for reminders, and validated JSON import. Nonfunctional requirements cover performance, battery, security, privacy, accessibility, and manual Android reliability checks.
+5:The app’s **purpose** is to help users structure daily routines into timed steps. Each routine is a sequence of tasks (e.g. “Wake up”, “Brush teeth”, etc.), each with a countdown timer, similar to Routinery or FlowStack. Users can create *unlimited* routines and steps, customizing titles, durations, notes, optional voice guidance, and images for each step. The MVP runs on Android and works fully offline, storing all data locally on the device. Target users are general Android users who want a guided morning/evening routine or time-blocked tasks, especially those who benefit from a structured timer sequence (e.g. users with focus or ADHD challenges).  
+7:- **Assumptions:** Local-first design (all core features work without internet). No cloud sync, authentication, analytics, or in-app purchases in the MVP. Android-only (iOS out-of-scope now).  
+18:- **Templates and import/export:** Users can save routines as **templates** and share or export them. For example, export a routine to a JSON or shareable format (FlowStack even shares as an image). The app will support importing routines from JSON or a shared file.  
+19:- **Scheduling & reminders:** Users can schedule routines to start at specific times or intervals (e.g. “Morning routine at 7 AM daily”). The app will send a reminder/notification at the scheduled time to start the routine (this uses WorkManager/Android AlarmManager to trigger notifications).  
+21:- **Accounts, cloud sync, analytics, and in-app purchases:** Deferred until after the MVP. The shipped app does not create accounts, call Firebase/Supabase, collect analytics, or expose purchase flows.  
+36:| Accounts, Sync, Analytics, IAP | Deferred beyond the local-only MVP. No account, backend, telemetry, or purchase flow ships now. | (Future work) |
+39:## 3. User Flows and UI Wireframes  
+42:- **Routine Management:** *Create* a routine: User taps “+ New Routine”, enters a name, and adds steps. For each step: enter title, pick duration, add optional note/audio/image. Steps can be reordered by drag/drop. *Edit/Delete* routine: From routine list or detail, user can rename, add/delete steps, or delete the entire routine (with confirmation).  
+43:- **Run Routine:** User selects a routine and taps “Start”. The app shows the first step’s title and a running timer. Controls: Pause/Resume, Skip Step, Reset Routine, or Mark Step Done. When a step completes (timer hits 0), the app either auto-advances to the next step (auto-mode) or waits for the user to tap “Next”. Audio cues or notifications announce the transition. On completing last step, the routine ends and logs the session in history.  
+46:- **Import/Export:** User can share a routine: export as a JSON file (or shareable link) or save as image (per FlowStack). To import, user selects a JSON file, which the app parses into a routine.  
+47:- **Account/Sync:** Deferred. The MVP has no login screen, OAuth provider, cloud backend, device-to-device sync, or conflict-resolution UI.  
+105:| Cloud sync is not in this MVP       |
+121:- **Template:** Represented by `Routine.is_template`; no separate table is required for the MVP.
+149:Cloud sync is deferred. The MVP uses device-local encrypted Hive boxes and JSON backup/restore. If sync is added later, it needs a new product and security review covering account identity, remote encryption, conflict handling, deletion semantics, and data export.
+151:**Backup/Export:** Users can export routines/history as JSON (for backup or transfer). CSV export may be provided for history. JSON import allows sharing routines.  
+198:    participant User
+204:    User->>UI: taps Start Routine
+209:    User->>UI: taps Pause
+222:Cloud APIs are deferred. The MVP ships with no network backend, no login, no remote sync, no analytics SDK, and no purchase SDK. The table below is retained only as future research for a later phase:
+233:- **MVP decision:** Do not integrate Firebase, Supabase, custom REST, AWS Amplify, analytics, or remote crash collection. Local JSON import/export is the backup mechanism.
+236:Authentication is deferred. The MVP has no user accounts, password storage, OAuth tokens, or account deletion flow.
+241:- Do not integrate Firebase Cloud Messaging or analytics in the MVP.
+244:In-app purchases are deferred. The MVP ships with all local features free and no Google Play Billing dependency.
+247:Design the app for internationalization. Use Flutter’s `intl` or similar so text can be easily translated. Support RTL languages if possible. FlowStack already offers 18 languages, but MVP can start with English, leaving placeholders for others.  
+255:- **Privacy:** Collect no cloud account data or analytics in the MVP. Provide delete-all for local routines, steps, reminders, history, sessions, and imported media. Ask only for required Android notification and foreground-service permissions.  
+277:We assume a small team (1 to 3 developers) working full-time. Development can follow Agile sprints (2 weeks each). A rough milestone plan (MVP in about 10 to 12 weeks):
+293:    section Deferred Beyond MVP
+303:**Effort Estimates:** Each bullet is developer-weeks (DW). For example, Routine CRUD plus DB is about 2 DW. Total initial MVP is about 8 to 10 DW. Cloud sync, authentication, analytics, and IAP require separate planning and are not part of the shipped MVP.  
+313:5. **API Specification:** Not applicable for the MVP because no backend ships. A future sync phase should define its remote API or Firestore structure before implementation.  
+330:**Table 5: Cloud Backend Options** (see section 6.1 above, deferred research only).  
+332:Each approach has trade-offs if cloud sync is approved later. None is part of the MVP.

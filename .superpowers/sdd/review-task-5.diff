@@ -1,0 +1,874 @@
+# Review Task 5
+## Report claims
+# Task 5 Report
+
+Status: complete.
+
+Implemented:
+- Schedule CRUD UI inside routine editor for time, repeat pattern, and active state.
+- WorkManager one-off reminder registration with local notifications, app startup reschedule, and callback reschedule after each fired reminder.
+- Reminder notification tap opens the runner in confirmation mode, so no session starts until the user presses Start.
+- Session completion writes a HistoryEntry, with total-time and daily-streak helpers.
+- Unit tests for next-fire calculation and history streak/total helpers.
+
+Verification:
+- `flutter test`: passed.
+- `flutter analyze`: passed.
+- Cursor lints for `lib` and `test`: no errors.
+
+Concerns:
+- WorkManager timing is best-effort, not exact alarm. `SCHEDULE_EXACT_ALARM` was not added; add it later only if product needs exact-to-the-minute reminders.
+- Android notification permission is requested through `flutter_local_notifications`; user denial means reminders can be scheduled but not shown.
+
+Commits: none.
+
+## Key files
+
+===== lib/services/schedule_reminder_service.dart =====
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show ValueNotifier, kIsWeb;
+import 'package:flutter/widgets.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:workmanager/workmanager.dart';
+
+import '../data/local/hive_bootstrap.dart';
+import '../data/models/schedule.dart';
+import '../data/repositories/schedule_repository.dart';
+import 'schedule_calculator.dart';
+
+const _reminderTaskName = 'flowly.reminder';
+const _channelId = 'flowly_reminders';
+const _channelName = 'Flowly reminders';
+
+final reminderRoutineRequests = ValueNotifier<String?>(null);
+final reminderNavigatorKey = GlobalKey<NavigatorState>();
+
+bool get _isAndroid => !kIsWeb && Platform.isAndroid;
+
+@pragma('vm:entry-point')
+void scheduleCallbackDispatcher() {
+  Workmanager().executeTask((_, inputData) async {
+    WidgetsFlutterBinding.ensureInitialized();
+    final boxes = await HiveBootstrap().init();
+    final repository = HiveScheduleRepository(boxes.schedules);
+    final id = inputData?['scheduleId'] as String?;
+    if (id == null) return true;
+
+    final schedule = await repository.get(id);
+    if (schedule == null || !schedule.active) return true;
+    await ReminderScheduler.ensureNotificationsInitialized();
+    await ReminderScheduler.showReminder(schedule);
+    await ReminderScheduler.schedule(schedule);
+    await boxes.close();
+    return true;
+  });
+}
+
+class ReminderScheduler {
+  static final _notifications = FlutterLocalNotificationsPlugin();
+  static var _notificationsReady = false;
+
+  static Future<void> initialize({String? initialRoutineId}) async {
+    if (!_isAndroid) return;
+    await ensureNotificationsInitialized();
+    await Workmanager().initialize(scheduleCallbackDispatcher);
+    if (initialRoutineId != null) {
+      reminderRoutineRequests.value = initialRoutineId;
+    }
+  }
+
+  static Future<String?> consumeLaunchRoutineId() async {
+    if (!_isAndroid) return null;
+    await ensureNotificationsInitialized();
+    final details = await _notifications.getNotificationAppLaunchDetails();
+    if (details?.didNotificationLaunchApp != true) return null;
+    return details?.notificationResponse?.payload;
+  }
+
+  static Future<void> ensureNotificationsInitialized() async {
+    if (_notificationsReady) return;
+    const android = AndroidInitializationSettings('@mipmap/ic_launcher');
+    await _notifications.initialize(
+      settings: const InitializationSettings(android: android),
+      onDidReceiveNotificationResponse: (response) {
+        reminderRoutineRequests.value = response.payload;
+      },
+    );
+    final androidPlugin = _notifications
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    await androidPlugin?.requestNotificationsPermission();
+    _notificationsReady = true;
+  }
+
+  static Future<void> rescheduleAll(ScheduleRepository repository) async {
+    if (!_isAndroid) return;
+    for (final item in await repository.listActive()) {
+      await schedule(item);
+    }
+  }
+
+  static Future<void> rescheduleRoutine(
+    ScheduleRepository repository,
+    String routineId,
+  ) async {
+    if (!_isAndroid) return;
+    for (final schedule in await repository.listByRoutine(routineId)) {
+      if (schedule.active) {
+        await ReminderScheduler.schedule(schedule);
+      } else {
+        await cancel(schedule.id);
+      }
+    }
+  }
+
+  static Future<void> schedule(Schedule schedule) async {
+    if (!_isAndroid || !schedule.active) return;
+    final fireAt = nextScheduleFire(schedule, DateTime.now());
+    final delay = fireAt.difference(DateTime.now());
+    await Workmanager().registerOneOffTask(
+      schedule.id,
+      _reminderTaskName,
+      existingWorkPolicy: ExistingWorkPolicy.replace,
+      initialDelay: delay.isNegative ? Duration.zero : delay,
+      inputData: {'scheduleId': schedule.id},
+    );
+  }
+
+  static Future<void> cancel(String scheduleId) async {
+    if (!_isAndroid) return;
+    await Workmanager().cancelByUniqueName(scheduleId);
+  }
+
+  static Future<void> showReminder(Schedule schedule) async {
+    await _notifications.show(
+      id: schedule.id.hashCode,
+      title: 'Routine reminder',
+      body: 'Time to start your routine.',
+      notificationDetails: const NotificationDetails(
+        android: AndroidNotificationDetails(
+          _channelId,
+          _channelName,
+          importance: Importance.high,
+          priority: Priority.high,
+        ),
+      ),
+      payload: schedule.routineId,
+    );
+  }
+}
+
+===== lib/services/history_stats.dart =====
+import '../data/models/history_entry.dart';
+
+int totalHistoryTimeSecs(Iterable<HistoryEntry> entries) =>
+    entries.fold(0, (total, entry) => total + entry.totalTimeSecs);
+
+int currentDailyStreak(Iterable<HistoryEntry> entries, DateTime now) {
+  final days = entries
+      .map(
+        (entry) => DateTime(
+          entry.endedAt.year,
+          entry.endedAt.month,
+          entry.endedAt.day,
+        ),
+      )
+      .toSet();
+  if (days.isEmpty) return 0;
+
+  final today = DateTime(now.year, now.month, now.day);
+  var cursor = days.contains(today)
+      ? today
+      : today.subtract(const Duration(days: 1));
+  var streak = 0;
+  while (days.contains(cursor)) {
+    streak++;
+    cursor = cursor.subtract(const Duration(days: 1));
+  }
+  return streak;
+}
+
+===== lib/app.dart =====
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'core/theme/app_theme.dart';
+import 'data/repositories/providers.dart';
+import 'features/routines/routine_list_screen.dart';
+import 'features/runner/runner_models.dart';
+import 'features/runner/runner_screen.dart';
+import 'features/runner/session_controller.dart';
+import 'services/schedule_reminder_service.dart';
+
+class FlowlyApp extends ConsumerStatefulWidget {
+  const FlowlyApp({super.key, this.initialReminderRoutineId});
+
+  final String? initialReminderRoutineId;
+
+  @override
+  ConsumerState<FlowlyApp> createState() => _FlowlyAppState();
+}
+
+class _FlowlyAppState extends ConsumerState<FlowlyApp> {
+  @override
+  void initState() {
+    super.initState();
+    reminderRoutineRequests.addListener(_openPendingReminder);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final id = widget.initialReminderRoutineId;
+      if (id != null) _openReminder(id);
+    });
+  }
+
+  @override
+  void dispose() {
+    reminderRoutineRequests.removeListener(_openPendingReminder);
+    super.dispose();
+  }
+
+  void _openPendingReminder() {
+    final id = reminderRoutineRequests.value;
+    if (id == null) return;
+    reminderRoutineRequests.value = null;
+    _openReminder(id);
+  }
+
+  Future<void> _openReminder(String routineId) async {
+    final routine = await ref.read(routineRepositoryProvider).get(routineId);
+    final navigator = reminderNavigatorKey.currentState;
+    if (routine == null || navigator == null) return;
+    await navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) => RunnerScreen(
+          routineId: routine.id,
+          routineName: routine.name,
+          autoStart: false,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      navigatorKey: reminderNavigatorKey,
+      title: 'Flowly',
+      theme: AppTheme.light,
+      darkTheme: AppTheme.dark,
+      themeMode: ThemeMode.system,
+      home: const _StartupScreen(),
+    );
+  }
+}
+
+/// Routes straight back into the active runner session on app start, so a
+/// session that survived a kill (foreground service alive, app process
+/// dead) reopens the timer instead of stranding the user on the routine
+/// list with a notification that controls a screen they can't see.
+class _StartupScreen extends ConsumerWidget {
+  const _StartupScreen();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final session = ref.watch(sessionControllerProvider);
+    if (session == null || session.phase == RunnerPhase.completed) {
+      return const RoutineListScreen();
+    }
+    return FutureBuilder(
+      future: ref.read(routineRepositoryProvider).get(session.routineId),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+        final routine = snapshot.data;
+        if (routine == null) {
+          // Stored session points at a routine that no longer exists.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            ref.read(sessionControllerProvider.notifier).reset();
+          });
+          return const RoutineListScreen();
+        }
+        return RunnerScreen(routineId: routine.id, routineName: routine.name);
+      },
+    );
+  }
+}
+
+===== lib/features/runner/session_controller.dart =====
+import 'dart:async' show unawaited;
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/clock.dart';
+import '../../data/models/history_entry.dart';
+import '../../data/repositories/history_repository.dart';
+import '../../data/repositories/providers.dart';
+import '../../data/repositories/session_repository.dart';
+import 'runner_models.dart';
+
+final sessionControllerProvider =
+    NotifierProvider<SessionController, RunnerSession?>(SessionController.new);
+
+/// Owns the one active runner session: start/pause/resume/skip/mark-done/
+/// reset, plus wall-clock auto-advance and kill/restore reconciliation.
+///
+/// Time is always derived from [stepEndsAtMs] vs. the current clock, never
+/// from counting ticks, so a missed tick (backgrounded app, killed process)
+/// can never desync the remaining time.
+class SessionController extends Notifier<RunnerSession?> {
+  @override
+  RunnerSession? build() {
+    final loaded = _repo.load();
+    if (loaded == null) return null;
+    final reconciled = _reconcile(loaded, _clock.now());
+    if (reconciled.phase == RunnerPhase.completed) {
+      unawaited(_recordCompletion(reconciled, _endedAt(reconciled)));
+    } else if (!identical(reconciled, loaded)) {
+      unawaited(_repo.save(reconciled));
+    }
+    return reconciled;
+  }
+
+  Clock get _clock => ref.read(clockProvider);
+  SessionRepository get _repo => ref.read(sessionRepositoryProvider);
+  HistoryRepository get _history => ref.read(historyRepositoryProvider);
+
+  void start(String routineId, List<RunnerStep> steps) {
+    if (steps.isEmpty) return;
+    final nowMs = _clock.now().millisecondsSinceEpoch;
+    final session = RunnerSession(
+      routineId: routineId,
+      steps: steps,
+      currentIndex: 0,
+      phase: RunnerPhase.running,
+      stepEndsAtMs: nowMs + steps.first.durationSecs * 1000,
+      remainingSecs: steps.first.durationSecs,
+      startedAtMs: nowMs,
+    );
+    state = session;
+    unawaited(_repo.save(session));
+  }
+
+  void pause() {
+    final session = state;
+    if (session == null || session.phase != RunnerPhase.running) return;
+    final paused = session.copyWith(
+      phase: RunnerPhase.paused,
+      remainingSecs: session.remainingSecsAt(_clock.now()),
+    );
+    state = paused;
+    unawaited(_repo.save(paused));
+  }
+
+  void resume() {
+    final session = state;
+    if (session == null || session.phase != RunnerPhase.paused) return;
+    final nowMs = _clock.now().millisecondsSinceEpoch;
+    final resumed = session.copyWith(
+      phase: RunnerPhase.running,
+      stepEndsAtMs: nowMs + session.remainingSecs * 1000,
+    );
+    state = resumed;
+    unawaited(_repo.save(resumed));
+  }
+
+  /// Advance to the next step (or finish) without waiting for the timer.
+  void skip() => _advance();
+
+  /// Same effect as [skip]: the current step is done, move on.
+  void markDone() => _advance();
+
+  void reset() {
+    state = null;
+    unawaited(_repo.clear());
+  }
+
+  /// Call about once a second while running; only actually changes state
+  /// when the current step's wall-clock end time has passed. Uses the same
+  /// reconciliation as kill/restore so a missed tick (background throttle,
+  /// device sleep) that spans multiple overdue steps still lands on the
+  /// correct step instead of only advancing by one.
+  void tick() {
+    final session = state;
+    if (session == null || session.phase != RunnerPhase.running) return;
+    final reconciled = _reconcile(session, _clock.now());
+    if (identical(reconciled, session)) return;
+    state = reconciled;
+    if (reconciled.phase == RunnerPhase.completed) {
+      unawaited(_recordCompletion(reconciled, _endedAt(reconciled)));
+    } else {
+      unawaited(_repo.save(reconciled));
+    }
+  }
+
+  void _advance() {
+    final session = state;
+    if (session == null) return;
+    final nowMs = _clock.now().millisecondsSinceEpoch;
+    if (session.isLastStep) {
+      final completed = session.copyWith(
+        phase: RunnerPhase.completed,
+        remainingSecs: 0,
+        stepEndsAtMs: nowMs,
+      );
+      state = completed;
+      unawaited(_recordCompletion(completed, _clock.now()));
+      return;
+    }
+    final nextIndex = session.currentIndex + 1;
+    final nextStep = session.steps[nextIndex];
+    final advanced = session.copyWith(
+      currentIndex: nextIndex,
+      phase: RunnerPhase.running,
+      stepEndsAtMs: nowMs + nextStep.durationSecs * 1000,
+      remainingSecs: nextStep.durationSecs,
+    );
+    state = advanced;
+    unawaited(_repo.save(advanced));
+  }
+
+  Future<void> _recordCompletion(
+    RunnerSession session,
+    DateTime endedAt,
+  ) async {
+    final startedAt = DateTime.fromMillisecondsSinceEpoch(session.startedAtMs);
+    await _history.save(
+      HistoryEntry(
+        id: 'history-${endedAt.microsecondsSinceEpoch}',
+        routineId: session.routineId,
+        startedAt: startedAt,
+        endedAt: endedAt,
+        stepsCompleted: session.steps.length,
+        totalTimeSecs: endedAt.difference(startedAt).inSeconds,
+      ),
+    );
+    await _repo.clear();
+  }
+
+  DateTime _endedAt(RunnerSession session) =>
+      DateTime.fromMillisecondsSinceEpoch(session.stepEndsAtMs);
+
+  /// Fast-forwards a running session past any steps whose wall-clock end
+  /// already passed while the app wasn't ticking (killed/backgrounded).
+  /// Paused/completed sessions need no reconciliation: their remaining
+  /// time was frozen, not wall-clock anchored.
+  RunnerSession _reconcile(RunnerSession session, DateTime now) {
+    if (session.phase != RunnerPhase.running) return session;
+    final nowMs = now.millisecondsSinceEpoch;
+    var index = session.currentIndex;
+    var endsAt = session.stepEndsAtMs;
+    while (nowMs >= endsAt) {
+      if (index == session.steps.length - 1) {
+        return session.copyWith(
+          phase: RunnerPhase.completed,
+          currentIndex: index,
+          stepEndsAtMs: endsAt,
+          remainingSecs: 0,
+        );
+      }
+      index++;
+      endsAt += session.steps[index].durationSecs * 1000;
+    }
+    if (index == session.currentIndex && endsAt == session.stepEndsAtMs) {
+      return session;
+    }
+    return session.copyWith(currentIndex: index, stepEndsAtMs: endsAt);
+  }
+}
+
+===== lib/features/runner/runner_screen.dart =====
+import 'dart:async';
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../data/repositories/providers.dart';
+import '../../services/runner_foreground_service.dart';
+import '../../services/runner_notification_actions.dart';
+import 'runner_models.dart';
+import 'session_controller.dart';
+
+bool get _isAndroid => !kIsWeb && Platform.isAndroid;
+
+class RunnerScreen extends ConsumerStatefulWidget {
+  const RunnerScreen({
+    super.key,
+    required this.routineId,
+    required this.routineName,
+    this.autoStart = true,
+  });
+
+  final String routineId;
+  final String routineName;
+  final bool autoStart;
+
+  @override
+  ConsumerState<RunnerScreen> createState() => _RunnerScreenState();
+}
+
+class _RunnerScreenState extends ConsumerState<RunnerScreen> {
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      ref.read(sessionControllerProvider.notifier).tick();
+      if (mounted) setState(() {});
+    });
+    FlutterForegroundTask.addTaskDataCallback(_onTaskData);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onFirstFrame());
+  }
+
+  Future<void> _onFirstFrame() async {
+    await _ensureSessionStarted();
+    if (!mounted || !_isAndroid) return;
+    // A notification button pressed while the main isolate was dead has no
+    // live port to deliver to, so the task handler persisted it durably;
+    // apply it now that we're attached again.
+    final pending = await RunnerForegroundService.consumePendingAction();
+    if (pending != null && mounted) _applyAction(pending);
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    FlutterForegroundTask.removeTaskDataCallback(_onTaskData);
+    super.dispose();
+  }
+
+  Future<void> _ensureSessionStarted() async {
+    final existing = ref.read(sessionControllerProvider);
+    if (existing != null &&
+        existing.routineId == widget.routineId &&
+        existing.phase != RunnerPhase.completed) {
+      // Restored or already running this routine: no start() call means no
+      // ref.listen change event, so the FG notification needs an explicit
+      // sync here to bind/update for the already-active state.
+      unawaited(_syncForegroundService(null, existing));
+      return;
+    }
+    if (!widget.autoStart) return;
+    await _startSession();
+  }
+
+  Future<void> _startSession() async {
+    final steps = await ref
+        .read(stepRepositoryProvider)
+        .listByRoutine(widget.routineId);
+    if (!mounted || steps.isEmpty) return;
+    ref
+        .read(sessionControllerProvider.notifier)
+        .start(
+          widget.routineId,
+          steps
+              .map(
+                (s) => RunnerStep(
+                  stepId: s.id,
+                  title: s.title,
+                  durationSecs: s.durationSecs,
+                  isBreak: s.isBreak,
+                ),
+              )
+              .toList(),
+        );
+  }
+
+  void _onTaskData(Object data) {
+    if (data is! String) return;
+    // Delivered live, so the durable fallback the task handler wrote isn't
+    // needed; drop it so a later restart doesn't replay a stale action.
+    unawaited(RunnerForegroundService.clearPendingAction());
+    _applyAction(data);
+  }
+
+  void _applyAction(String id) {
+    final notifier = ref.read(sessionControllerProvider.notifier);
+    switch (id) {
+      case RunnerNotificationActions.pause:
+        notifier.pause();
+      case RunnerNotificationActions.resume:
+        notifier.resume();
+      case RunnerNotificationActions.skip:
+        notifier.skip();
+    }
+  }
+
+  Future<void> _syncForegroundService(
+    RunnerSession? previous,
+    RunnerSession? next,
+  ) async {
+    if (!_isAndroid) return;
+    if (next == null || next.phase == RunnerPhase.completed) {
+      await RunnerForegroundService.stop();
+      return;
+    }
+    final justStarted =
+        previous == null || previous.routineId != next.routineId;
+    if (justStarted && mounted) {
+      await RunnerForegroundService.requestPermissionWithRationale(context);
+    }
+    final paused = next.phase == RunnerPhase.paused;
+    await RunnerForegroundService.start(
+      title: widget.routineName,
+      text: paused
+          ? '${next.currentStep.title} (paused)'
+          : next.currentStep.title,
+      paused: paused,
+    );
+  }
+
+  Future<void> _confirmExit() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('End session?'),
+        content: const Text('Your progress on this run will be lost.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('End session'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    ref.read(sessionControllerProvider.notifier).reset();
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen<RunnerSession?>(sessionControllerProvider, (previous, next) {
+      unawaited(_syncForegroundService(previous, next));
+    });
+    final session = ref.watch(sessionControllerProvider);
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _confirmExit();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(widget.routineName),
+          leading: IconButton(
+            icon: const Icon(Icons.close),
+            onPressed: _confirmExit,
+          ),
+        ),
+        body: SafeArea(
+          child: session == null
+              ? widget.autoStart
+                    ? const Center(child: CircularProgressIndicator())
+                    : _StartPrompt(
+                        routineName: widget.routineName,
+                        onStart: _startSession,
+                      )
+              : _RunnerBody(
+                  session: session,
+                  onExit: () => Navigator.of(context).pop(),
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RunnerBody extends ConsumerWidget {
+  const _RunnerBody({required this.session, required this.onExit});
+
+  final RunnerSession session;
+  final VoidCallback onExit;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final notifier = ref.read(sessionControllerProvider.notifier);
+    final step = session.currentStep;
+    final remaining = session.remainingSecsAt(DateTime.now());
+
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (step.isBreak)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                'Break',
+                style: Theme.of(context).textTheme.labelLarge
+                    ?.copyWith(color: Theme.of(context).colorScheme.primary),
+              ),
+            ),
+          Text(step.title, style: Theme.of(context).textTheme.headlineSmall),
+          const SizedBox(height: 16),
+          Text(
+            _formatDuration(remaining),
+            style: Theme.of(context).textTheme.displayLarge
+                ?.copyWith(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          Text('Step ${session.currentIndex + 1} of ${session.steps.length}'),
+          const SizedBox(height: 32),
+          if (session.phase == RunnerPhase.completed)
+            FilledButton(onPressed: onExit, child: const Text('Done'))
+          else
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                FilledButton(
+                  onPressed: session.phase == RunnerPhase.running
+                      ? notifier.pause
+                      : notifier.resume,
+                  child: Text(
+                    session.phase == RunnerPhase.running ? 'Pause' : 'Resume',
+                  ),
+                ),
+                const SizedBox(width: 16),
+                OutlinedButton(
+                  onPressed: notifier.skip,
+                  child: const Text('Next'),
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StartPrompt extends StatelessWidget {
+  const _StartPrompt({required this.routineName, required this.onStart});
+
+  final String routineName;
+  final VoidCallback onStart;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              routineName,
+              style: Theme.of(context).textTheme.headlineSmall,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Reminder opened this routine. Start when ready.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed: onStart,
+              child: const Text('Start routine'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+String _formatDuration(int totalSecs) {
+  final minutes = totalSecs ~/ 60;
+  final seconds = totalSecs % 60;
+  return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+}
+
+===== test/services/history_stats_test.dart =====
+import 'package:flowly/data/models/history_entry.dart';
+import 'package:flowly/services/history_stats.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('currentDailyStreak counts consecutive recent completion days', () {
+    final entries = [
+      _entry('today', DateTime(2026, 1, 5), 60),
+      _entry('yesterday', DateTime(2026, 1, 4), 120),
+      _entry('gap', DateTime(2026, 1, 2), 180),
+    ];
+
+    expect(currentDailyStreak(entries, DateTime(2026, 1, 5, 12)), 2);
+  });
+
+  test('totalHistoryTimeSecs sums completed session time', () {
+    final entries = [
+      _entry('a', DateTime(2026, 1, 5), 60),
+      _entry('b', DateTime(2026, 1, 6), 120),
+    ];
+
+    expect(totalHistoryTimeSecs(entries), 180);
+  });
+}
+
+HistoryEntry _entry(String id, DateTime endedAt, int totalSecs) => HistoryEntry(
+  id: id,
+  routineId: 'routine-1',
+  startedAt: endedAt.subtract(Duration(seconds: totalSecs)),
+  endedAt: endedAt,
+  stepsCompleted: 1,
+  totalTimeSecs: totalSecs,
+);
+
+===== test/services/schedule_calculator_test.dart =====
+import 'package:flowly/data/models/schedule.dart';
+import 'package:flowly/services/schedule_calculator.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  const schedule = Schedule(
+    id: 'schedule-1',
+    routineId: 'routine-1',
+    timeOfDay: '09:30',
+    repeatPattern: 'daily',
+    active: true,
+  );
+
+  test('returns today when time is still ahead', () {
+    final now = DateTime(2026, 1, 5, 8);
+
+    expect(nextScheduleFire(schedule, now), DateTime(2026, 1, 5, 9, 30));
+  });
+
+  test('returns tomorrow when today already passed', () {
+    final now = DateTime(2026, 1, 5, 10);
+
+    expect(nextScheduleFire(schedule, now), DateTime(2026, 1, 6, 9, 30));
+  });
+
+  test('skips weekends for weekday schedules', () {
+    final now = DateTime(2026, 1, 2, 10);
+    final weekdaySchedule = Schedule(
+      id: 'schedule-1',
+      routineId: 'routine-1',
+      timeOfDay: '09:30',
+      repeatPattern: 'weekdays',
+      active: true,
+    );
+
+    expect(nextScheduleFire(weekdaySchedule, now), DateTime(2026, 1, 5, 9, 30));
+  });
+}
+lib/features/history:
+
+lib/features/schedule:
+
+test/services:
+history_stats_test.dart
+runner_task_handler_test.dart
+schedule_calculator_test.dart

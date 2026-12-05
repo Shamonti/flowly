@@ -1,0 +1,44 @@
+# Flowly SDD progress ledger
+
+**Constraints (controller + every implementer):**
+- NEVER commit (user mandate). Leave all work uncommitted.
+- Keep changes minimal. No unrelated logic.
+- Security: encrypted Hive, secure key storage, validated import, path sandbox. No cloud auth/sync.
+- Android-only Flutter MVP.
+
+**Baseline:** empty repo (docs only) at start. No commits.
+
+---
+
+Task 1: complete (uncommitted, review clean; APK build unverified)
+Task 2: complete (uncommitted, review clean)
+Task 3: complete (uncommitted, review clean)
+Task 4: complete (uncommitted, review clean after fixes; device FG unverified)
+Task 4: complete (uncommitted, review clean after fixes; device FG unverified)
+Task 5: complete (uncommitted, review clean after fixes)
+Task 6: complete (uncommitted, review clean after import rollback fix)
+Task 7: complete (uncommitted; integration not run on device)
+Task 7: complete (uncommitted, review clean; integration unverified on device)
+
+## Security fixes (uncommitted)
+
+Addressed Medium security-review findings + one trust/UX item:
+- `delete_all_service.dart` settings flow: delete-all now also stops the
+  runner foreground service, clears its pending notification action, and
+  invalidates `sessionControllerProvider` (Android-gated), on top of the
+  existing DB/media wipe.
+- `backup_service.dart` `_embedMedia`: added `_resolveMediaFile` sandbox
+  rejecting absolute/`..`/drive-letter paths and canonicalizing (via
+  `Uri.file(...).normalizePath()`) to confirm the resolved file stays
+  under app-docs `media/` before any read.
+- `AndroidManifest.xml`: `android:allowBackup="false"` on `<application>`.
+- `hive_bootstrap.dart`: `FlutterSecureKeyStore` now passes an explicit
+  `AndroidOptions()` (AES/GCM + RSA-OAEP key wrap, current plugin's
+  secure default) instead of relying on an implicit default.
+- Removed the dead "Mute voice guidance" toggle from Settings UI (no
+  `flutter_tts` wired up; kept theme/export/import/delete-all).
+
+Verify: `flutter analyze` clean, `flutter test` 45/45 passed (added one
+new test for the media path-sandbox rejection).
+
+Security Medium findings fixed (delete-all FG/session/pending, export media sandbox, allowBackup=false, explicit AndroidOptions, TTS toggle removed). Tests 45/45.
