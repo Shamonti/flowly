@@ -103,6 +103,13 @@ Reminder notifications open the runner in confirmation mode. They do not auto-st
 - `BackupService.commitImport()` creates fresh IDs and writes new records. Existing records are not overwritten.
 - On failure, `commitImport()` rolls back records and media created during that import attempt.
 
+## Uninstall Survival (Android Auto Backup)
+
+- **Write:** `FlowlyApp` calls `BackupService.writeSnapshot()` from an `AppLifecycleListener.onHide`. It writes the export JSON to `<files>/backup/flowly-routines.json` via a `.tmp` file and a rename. If the JSON exceeds 2MB it is rebuilt without media.
+- **Back up:** Android backs up that file to the user's Google account, typically about once a day while the phone is idle, charging and on Wi-Fi. The backup rules include nothing else. Hive files can't be restored because their key is in Keystore.
+- **Restore:** after a reinstall with the same Google account and applicationId, Android puts the file back before first launch. `main()` calls `restoreSnapshotIfEmpty()` after Hive init and **before** `seedOwnerRoutines()`. The seed then skips the restored routines by name, and `rescheduleAll` registers their reminders.
+- Run history and settings are not backed up.
+
 ## Deletion Flow
 
 `DeleteAllService` cancels reminders, clears active session state, clears routine, step, schedule, and history boxes, and deletes the app documents `media` directory. It leaves settings and the Hive encryption key intact.

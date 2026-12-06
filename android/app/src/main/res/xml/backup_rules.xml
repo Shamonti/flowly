@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and lower. Auto Backup (to the user's Google account) copies
+     ONLY the plain-JSON routines snapshot. The encrypted Hive boxes and the
+     secure-storage key are left out: the Keystore key cannot leave the device,
+     so restored boxes would be unreadable. Path must match
+     kSnapshotRelativePath in lib/services/backup_service.dart. -->
+<full-backup-content>
+    <include domain="file" path="backup/flowly-routines.json" />
+</full-backup-content>

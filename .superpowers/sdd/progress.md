@@ -136,3 +136,18 @@ Not checked: themed icon with Material You, the reminder notification's small ic
 `flutter test integration_test` still FAILS at `flowly_happy_paths_test.dart:131` ("Completed Flow Test"), the same failure as recorded above. It is not touched by this change.
 
 Seen, not fixed (pre-existing): after the integration test reinstalled the app (POST_NOTIFICATIONS not granted), cold starts sat on the splash for well over 30 s several times. `main()` awaits `requestNotificationsPermission()` before `runApp`, which is a likely suspect. After `pm grant` plus a reinstall, startup reached `runApp` in ~4 s. The root cause was not pinned down; worth moving the permission request after the first frame.
+
+## Routines survive uninstall (Android Auto Backup), 2026-12-06
+
+- **What:** `allowBackup="true"` with `res/xml/backup_rules.xml` and `res/xml/data_extraction_rules.xml`, which include only `files/backup/flowly-routines.json`.
+- **Write:** `BackupService.writeSnapshot()` runs from `FlowlyApp`'s `AppLifecycleListener.onHide`. It uses a tmp file plus rename, and drops media if the JSON is over 2MB.
+- **Restore:** `restoreSnapshotIfEmpty()` validates with `validateImport`, keeps a bad file as `.failed.json`, then calls `commitImport`. In `main()` it runs after `ReminderScheduler.initialize` (commitImport needs Workmanager) and before `seedOwnerRoutines`.
+- **Tests:** +5 in `backup_service_test.dart` (round trip with media and schedule, no-op when not empty, no snapshot, media dropped over cap, corrupt file). `flutter analyze` clean, `flutter test` 82/82.
+
+Checked on emulator-5554 (API 37, LocalTransport):
+- Backgrounding writes the snapshot.
+- `bmgr backupnow`, uninstall and install brings the snapshot back before first launch, and `app_flutter/` (Hive) is NOT restored.
+- I renamed Night Ritual to "Backup Probe" inside the restored file. On launch the home screen showed Backup Probe (17 steps), one Morning Routine (not duplicated), and a re-seeded Night Ritual. Reminder jobs were registered.
+- The first device run caught a real bug: the restore ran before Workmanager init, so commitImport threw and rolled back silently. Fixed by reordering `main()` and logging the error type.
+
+Not checked: the real Google transport (GMS) on a physical phone, the Android ≤11 path (`fullBackupContent`), and media in a device restore (unit test only).

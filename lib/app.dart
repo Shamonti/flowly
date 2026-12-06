@@ -8,6 +8,7 @@ import 'features/runner/runner_models.dart';
 import 'features/runner/runner_screen.dart';
 import 'features/runner/session_controller.dart';
 import 'features/settings/settings_controller.dart';
+import 'services/backup_service.dart';
 import 'services/schedule_reminder_service.dart';
 
 class FlowlyApp extends ConsumerStatefulWidget {
@@ -20,9 +21,14 @@ class FlowlyApp extends ConsumerStatefulWidget {
 }
 
 class _FlowlyAppState extends ConsumerState<FlowlyApp> {
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void initState() {
     super.initState();
+    // Every edit session ends with the app hidden, so this keeps the Auto
+    // Backup snapshot current without hooking each repository save.
+    _lifecycle = AppLifecycleListener(onHide: _writeBackupSnapshot);
     reminderRoutineRequests.addListener(_openPendingReminder);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final id = widget.initialReminderRoutineId;
@@ -37,8 +43,21 @@ class _FlowlyAppState extends ConsumerState<FlowlyApp> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     reminderRoutineRequests.removeListener(_openPendingReminder);
     super.dispose();
+  }
+
+  Future<void> _writeBackupSnapshot() async {
+    try {
+      await BackupService(
+        routineRepository: ref.read(routineRepositoryProvider),
+        stepRepository: ref.read(stepRepositoryProvider),
+        scheduleRepository: ref.read(scheduleRepositoryProvider),
+      ).writeSnapshot();
+    } catch (_) {
+      // Best effort: the previous snapshot stays in place for Auto Backup.
+    }
   }
 
   void _openPendingReminder() {

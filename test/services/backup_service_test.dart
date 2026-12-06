@@ -110,6 +110,7 @@ void main() {
         .setMockMethodCallHandler(_pathProviderChannel, (call) async {
           switch (call.method) {
             case 'getApplicationDocumentsDirectory':
+            case 'getApplicationSupportDirectory':
             case 'getTemporaryDirectory':
               return dir.path;
           }
@@ -200,6 +201,148 @@ void main() {
     expect((stepsJson.single as Map).containsKey('audio'), isFalse);
     expect(map['media'], isEmpty);
     expect(secretFile.existsSync(), isTrue); // sanity: file was really there
+  });
+
+  group('Auto Backup snapshot', () {
+    BackupService serviceWith({
+      _MemoryRoutineRepository? routines,
+      _MemoryStepRepository? steps,
+      _MemoryScheduleRepository? schedules,
+    }) => BackupService(
+      routineRepository: routines ?? _MemoryRoutineRepository(),
+      stepRepository: steps ?? _MemoryStepRepository(),
+      scheduleRepository: schedules ?? _MemoryScheduleRepository(),
+    );
+
+    Routine routine(String id, String name) => Routine(
+      id: id,
+      name: name,
+      color: '#0EA5A4',
+      icon: 'sunny',
+      createdAt: DateTime.utc(2026),
+      updatedAt: DateTime.utc(2026),
+      isTemplate: false,
+      autoNext: true,
+    );
+
+    File snapshot() => File('${dir.path}/$kSnapshotRelativePath');
+
+    test('write then restore after reinstall brings routines back', () async {
+      Directory('${dir.path}/media').createSync();
+      File('${dir.path}/media/pic.png').writeAsBytesSync([9, 8, 7]);
+      await serviceWith(
+        routines: _MemoryRoutineRepository()..save(routine('r1', 'Evening')),
+        steps: _MemoryStepRepository()
+          ..save(
+            const RoutineStep(
+              id: 's1',
+              routineId: 'r1',
+              order: 0,
+              title: 'Read',
+              durationSecs: 600,
+              notes: 'fiction',
+              imagePath: 'media/pic.png',
+              skipInShort: true,
+            ),
+          ),
+        schedules: _MemoryScheduleRepository()
+          ..save(
+            const Schedule(
+              id: 'c1',
+              routineId: 'r1',
+              timeOfDay: '21:00',
+              repeatPattern: 'daily',
+              active: true,
+            ),
+          ),
+      ).writeSnapshot();
+      expect(snapshot().existsSync(), isTrue);
+      expect(File('${snapshot().path}.tmp').existsSync(), isFalse);
+
+      // Fresh install: empty stores, media dir gone, snapshot restored.
+      Directory('${dir.path}/media').deleteSync(recursive: true);
+      final routines = _MemoryRoutineRepository();
+      final steps = _MemoryStepRepository();
+      final schedules = _MemoryScheduleRepository();
+      final count = await serviceWith(
+        routines: routines,
+        steps: steps,
+        schedules: schedules,
+      ).restoreSnapshotIfEmpty();
+
+      expect(count, 1);
+      final restored = routines.saved.values.single;
+      expect((restored.name, restored.autoNext), ('Evening', true));
+      final step = steps.saved.values.single;
+      expect(
+        (step.routineId, step.title, step.notes, step.skipInShort),
+        (restored.id, 'Read', 'fiction', true),
+      );
+      expect(
+        File('${dir.path}/${step.imagePath}').readAsBytesSync(),
+        [9, 8, 7],
+      );
+      final schedule = schedules.saved.values.single;
+      expect((schedule.routineId, schedule.timeOfDay), (restored.id, '21:00'));
+    });
+
+    test('restore does nothing when routines already exist', () async {
+      await serviceWith(
+        routines: _MemoryRoutineRepository()..save(routine('r1', 'Evening')),
+      ).writeSnapshot();
+      final routines = _MemoryRoutineRepository()..save(routine('x', 'Mine'));
+
+      expect(await serviceWith(routines: routines).restoreSnapshotIfEmpty(), 0);
+      expect(routines.saved.keys, ['x']);
+    });
+
+    test('restore without a snapshot returns 0', () async {
+      expect(await serviceWith().restoreSnapshotIfEmpty(), 0);
+    });
+
+    test('snapshot over the import cap drops media but stays valid', () async {
+      Directory('${dir.path}/media').createSync();
+      // 2MB raw is ~2.7MB once base64-encoded: over kMaxImportJsonBytes.
+      File(
+        '${dir.path}/media/big.mp3',
+      ).writeAsBytesSync(List.filled(2 * 1024 * 1024, 1));
+      await serviceWith(
+        routines: _MemoryRoutineRepository()..save(routine('r1', 'Evening')),
+        steps: _MemoryStepRepository()
+          ..save(
+            const RoutineStep(
+              id: 's1',
+              routineId: 'r1',
+              order: 0,
+              title: 'Listen',
+              durationSecs: 60,
+              notes: '',
+              audioPath: 'media/big.mp3',
+            ),
+          ),
+      ).writeSnapshot();
+
+      final result = validateImport(snapshot().readAsBytesSync());
+      expect(result.ok, isTrue, reason: result.errors.join('; '));
+      final step = result.bundle!.routines.single.steps.single;
+      expect((step.title, step.audio), ('Listen', null));
+    });
+
+    test('corrupt snapshot is kept aside and does not throw', () async {
+      snapshot()
+        ..createSync(recursive: true)
+        ..writeAsStringSync('{not json');
+      final routines = _MemoryRoutineRepository();
+
+      expect(await serviceWith(routines: routines).restoreSnapshotIfEmpty(), 0);
+      expect(routines.saved, isEmpty);
+      expect(
+        File(
+          '${dir.path}/backup/flowly-routines.failed.json',
+        ).readAsStringSync(),
+        '{not json',
+      );
+    });
   });
 
   test('export then import keeps the short-version flag', () async {

@@ -4,6 +4,7 @@
 // anything from the import file, so a validated bundle is safe to commit.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
@@ -21,6 +22,10 @@ import 'schedule_reminder_service.dart';
 const _uuid = Uuid();
 const kExportSchemaVersion = 1;
 
+/// Path, under the app support (`files/`) dir, of the only file Android Auto
+/// Backup copies to the user's Google account; must match res/xml/*rules.xml.
+const kSnapshotRelativePath = 'backup/flowly-routines.json';
+
 class BackupService {
   BackupService({
     required this.routineRepository,
@@ -35,7 +40,9 @@ class BackupService {
   /// Builds the exportable map: routines with nested steps/schedules, plus
   /// a `media` map of base64-encoded bytes for any step media that exists
   /// under the app documents directory, so the export is self-contained.
-  Future<Map<String, Object?>> buildExportMap() async {
+  Future<Map<String, Object?>> buildExportMap({
+    bool includeMedia = true,
+  }) async {
     final appDocsPath = (await getApplicationDocumentsDirectory()).path;
     final media = <String, Object?>{};
     final routinesJson = <Object?>[];
@@ -53,10 +60,12 @@ class BackupService {
           'isBreak': step.isBreak,
           'skipInShort': step.skipInShort,
         };
-        final audio = await _embedMedia(step.audioPath, appDocsPath, media);
-        if (audio != null) stepMap['audio'] = audio;
-        final image = await _embedMedia(step.imagePath, appDocsPath, media);
-        if (image != null) stepMap['image'] = image;
+        if (includeMedia) {
+          final audio = await _embedMedia(step.audioPath, appDocsPath, media);
+          if (audio != null) stepMap['audio'] = audio;
+          final image = await _embedMedia(step.imagePath, appDocsPath, media);
+          if (image != null) stepMap['image'] = image;
+        }
         stepsJson.add(stepMap);
       }
       routinesJson.add({
@@ -110,6 +119,48 @@ class BackupService {
     final file = File('${tempDir.path}/flowly-export-$stamp.json');
     await file.writeAsString(jsonEncode(data));
     return file;
+  }
+
+  Future<File> snapshotFile() async => File(
+    '${(await getApplicationSupportDirectory()).path}/$kSnapshotRelativePath',
+  );
+
+  /// Writes the Auto Backup snapshot. Drops media if the JSON would exceed
+  /// the import cap, so the restore can always pass validation.
+  Future<void> writeSnapshot() async {
+    var bytes = utf8.encode(jsonEncode(await buildExportMap()));
+    if (bytes.length > kMaxImportJsonBytes) {
+      bytes = utf8.encode(
+        jsonEncode(await buildExportMap(includeMedia: false)),
+      );
+    }
+    final file = await snapshotFile();
+    await file.parent.create(recursive: true);
+    // Write-then-rename so a crash never leaves a half-written backup.
+    final tmp = File('${file.path}.tmp');
+    await tmp.writeAsBytes(bytes, flush: true);
+    await tmp.rename(file.path);
+  }
+
+  /// After a reinstall, Android restores the snapshot before first launch.
+  /// Imports it only into an empty store; returns how many routines came back.
+  Future<int> restoreSnapshotIfEmpty() async {
+    final file = await snapshotFile();
+    if (!await file.exists()) return 0;
+    if ((await routineRepository.list()).isNotEmpty) return 0;
+    final Uint8List bytes;
+    try {
+      bytes = await file.readAsBytes();
+    } catch (_) {
+      return 0;
+    }
+    final result = validateImport(bytes);
+    if (!result.ok) {
+      // Keep the bad copy: the next writeSnapshot overwrites the original.
+      await file.copy(file.path.replaceFirst('.json', '.failed.json'));
+      return 0;
+    }
+    return commitImport(result.bundle!);
   }
 
   /// Commits an already-validated bundle. Always creates brand-new

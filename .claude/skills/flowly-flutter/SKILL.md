@@ -7,7 +7,7 @@ description: Use before building, analyzing, testing, running or releasing the F
 
 ## Hard rules
 - NEVER commit or push. Leave changes uncommitted; log each finished task in `.superpowers/sdd/progress.md`.
-- Android only, local-first: no cloud/auth/analytics/IAP dependencies.
+- Android only, local-first: no cloud/auth/analytics/IAP dependencies. Android's OS Auto Backup of the single routines snapshot (`res/xml/*rules.xml`) is the only off-device copy; never widen those rules to the Hive files.
 - Security constraints in `.superpowers/sdd/global-constraints.md` and `documentation/SECURITY.md` apply to every change (encrypted Hive, media sandbox `media/{uuid}.ext`, 2MB import cap, no PII in release logs).
 - New Hive fields: append new indexes, read as nullable/defaulted.
 
