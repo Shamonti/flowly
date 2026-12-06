@@ -168,3 +168,5 @@ Checked on emulator-5554 (debug build):
 - End session on a restored run lands on home.
 
 Not checked: whether the spoken alert is audible (emulator audio), Rearrange and ± on a device (widget tests only), Done from the notification while the app is killed, and a release build. Seen once: an ANR "executing service ForegroundService, waited 20781ms" while the emulator was CPU-starved; the service start path is unchanged, so this is likely a debug/emulator slow start, but that is unconfirmed. Recheck on a release build and a physical phone. Formatting also re-wrapped ~15 existing lines in `routine_list_screen.dart` (whitespace only).
+
+- 2026-12-06: Theme `error` set to Dribbble coral `#F2706B` (light and dark), so the runner's "Time's up" text and red overtime timer match the template. `flutter analyze` clean. Debug APK installed on emulator-5554 with data kept; colour not checked on screen yet.
