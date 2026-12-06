@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 
-/// Soft, raised "calm dashboard" look: cool gray canvas, floating rounded
-/// cards with diffuse shadows, periwinkle-blue accent, pill controls.
+import '../widgets/soft_widgets.dart';
+
+/// Neumorphic "calm dashboard" look: surfaces share the cool-gray canvas and
+/// get depth from paired highlight/shade shadows ([NeuBorder]), inset wells
+/// for inputs, gradient pill buttons with a blue glow.
 class AppTheme {
   AppTheme._();
 
@@ -14,16 +17,24 @@ class AppTheme {
   /// Corner radius shared by cards and sheets.
   static const double radius = 24;
 
+  /// Lit top-left to base colour: primary buttons and the create button.
+  static LinearGradient primaryGradient(Color primary) => LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color.lerp(primary, Colors.white, 0.22)!, primary],
+  );
+
   static ThemeData get light => _theme(
     ColorScheme.fromSeed(seedColor: _seed).copyWith(
       primary: _seed,
       onPrimary: Colors.white,
-      surface: const Color(0xFFF8FAFD),
+      surface: const Color(0xFFEDF1F7),
       onSurface: const Color(0xFF1C2233),
       onSurfaceVariant: const Color(0xFF7D879C),
-      surfaceContainerLowest: const Color(0xFFEEF1F7),
+      surfaceContainerLowest: const Color(0xFFEDF1F7),
     ),
-    shadow: const Color(0xFFA9B6CF),
+    light: NeuColors.lightLight,
+    shade: NeuColors.lightShade,
   );
 
   static ThemeData get dark => _theme(
@@ -33,17 +44,32 @@ class AppTheme {
     ).copyWith(
       primary: const Color(0xFF8099FF),
       onPrimary: const Color(0xFF0E1530),
-      surface: const Color(0xFF20263A),
+      surface: const Color(0xFF1F2536),
       onSurface: const Color(0xFFE6E9F2),
       onSurfaceVariant: const Color(0xFF98A1B6),
-      surfaceContainerLowest: const Color(0xFF161B29),
+      surfaceContainerLowest: const Color(0xFF1F2536),
     ),
-    shadow: Colors.black,
+    light: NeuColors.darkLight,
+    shade: NeuColors.darkShade,
   );
 
-  static ThemeData _theme(ColorScheme colorScheme, {required Color shadow}) {
+  static ThemeData _theme(
+    ColorScheme colorScheme, {
+    required Color light,
+    required Color shade,
+  }) {
     final canvas = colorScheme.surfaceContainerLowest;
     const pill = StadiumBorder();
+    final raised = NeuBorder(light: light, shade: shade, radius: radius);
+    final raisedPill = NeuBorder(
+      light: light,
+      shade: shade,
+      radius: 999,
+      depth: 8,
+    );
+    final well = NeuInputBorder(light: light, shade: shade);
+    final primary = colorScheme.primary;
+    final gradient = primaryGradient(primary);
     const buttonText = TextStyle(fontSize: 16, fontWeight: FontWeight.w600);
     final base = ThemeData(colorScheme: colorScheme, useMaterial3: true);
     return base.copyWith(
@@ -78,44 +104,57 @@ class AppTheme {
         ),
       ),
       cardTheme: CardThemeData(
-        elevation: 6,
+        elevation: 0,
         margin: EdgeInsets.zero,
-        color: colorScheme.surface,
+        color: canvas,
         surfaceTintColor: Colors.transparent,
-        shadowColor: shadow.withValues(alpha: 0.35),
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(radius),
-        ),
+        // Clipping would cut off the neumorphic shadows painted outside.
+        clipBehavior: Clip.none,
+        shape: raised,
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: colorScheme.surface,
+        backgroundColor: canvas,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(radius),
-        ),
+        shape: raised,
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: canvas,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shape: NeuBorder(light: light, shade: shade, radius: 18),
       ),
       filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          minimumSize: const Size(64, minTap),
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-          textStyle: buttonText,
-          shape: pill,
-          elevation: 4,
-          shadowColor: colorScheme.primary.withValues(alpha: 0.5),
-        ),
+        style:
+            FilledButton.styleFrom(
+              minimumSize: const Size(64, minTap),
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+              textStyle: buttonText,
+              shape: pill,
+              elevation: 8,
+              shadowColor: primary.withValues(alpha: 0.55),
+            ).copyWith(
+              backgroundBuilder: (context, states, child) =>
+                  states.contains(WidgetState.disabled)
+                  ? child!
+                  : DecoratedBox(
+                      decoration: ShapeDecoration(
+                        shape: pill,
+                        gradient: gradient,
+                      ),
+                      child: child,
+                    ),
+            ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           minimumSize: const Size(64, minTap),
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
           textStyle: buttonText,
-          shape: pill,
-          backgroundColor: colorScheme.surface,
+          shape: raisedPill,
+          backgroundColor: canvas,
           foregroundColor: colorScheme.onSurface,
           side: BorderSide.none,
-          elevation: 4,
-          shadowColor: shadow.withValues(alpha: 0.35),
+          elevation: 0,
         ),
       ),
       textButtonTheme: TextButtonThemeData(
@@ -126,27 +165,20 @@ class AppTheme {
         ),
       ),
       floatingActionButtonTheme: FloatingActionButtonThemeData(
-        backgroundColor: colorScheme.primary,
+        backgroundColor: primary,
         foregroundColor: colorScheme.onPrimary,
+        elevation: 8,
+        highlightElevation: 4,
         shape: const CircleBorder(),
         extendedPadding: const EdgeInsets.symmetric(horizontal: 20),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: colorScheme.surface,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(18),
-          borderSide: BorderSide.none,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(18),
-          borderSide: BorderSide(
-            color: colorScheme.outlineVariant.withValues(alpha: 0.5),
-          ),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(18),
-          borderSide: BorderSide(color: colorScheme.primary, width: 1.5),
+        fillColor: canvas,
+        border: well,
+        enabledBorder: well,
+        focusedBorder: well.copyWith(
+          borderSide: BorderSide(color: primary, width: 1.5),
         ),
       ),
       listTileTheme: const ListTileThemeData(

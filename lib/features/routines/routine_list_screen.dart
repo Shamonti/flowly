@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/duration_input.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/widgets/soft_widgets.dart';
 import '../../data/models/history_entry.dart';
 import '../../data/models/routine.dart';
@@ -123,7 +124,7 @@ class _HomeHeader extends StatelessWidget {
           ),
         ),
         Card(
-          shape: const CircleBorder(),
+          shape: NeuBorder.of(context, radius: 16, depth: 8),
           child: IconButton(
             tooltip: 'Settings',
             icon: const Icon(Icons.settings_outlined),
@@ -198,7 +199,7 @@ class _DailyGoalCard extends StatelessWidget {
             const SizedBox(width: 16),
             ProgressRing(
               value: progress,
-              size: 104,
+              size: 122,
               strokeWidth: 11,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -309,7 +310,7 @@ class _HomeNavBar extends StatelessWidget {
             alignment: Alignment.bottomCenter,
             children: [
               Card(
-                shape: const StadiumBorder(),
+                shape: NeuBorder.of(context, radius: 999),
                 child: SizedBox(
                   height: 68,
                   child: Row(
@@ -345,12 +346,18 @@ class _HomeNavBar extends StatelessWidget {
                     child: InkWell(
                       customBorder: const CircleBorder(),
                       onTap: onCreate,
-                      child: SizedBox.square(
-                        dimension: 66,
-                        child: Icon(
-                          Icons.add_rounded,
-                          size: 34,
-                          color: scheme.onPrimary,
+                      child: Ink(
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: AppTheme.primaryGradient(scheme.primary),
+                        ),
+                        child: SizedBox.square(
+                          dimension: 66,
+                          child: Icon(
+                            Icons.add_rounded,
+                            size: 34,
+                            color: scheme.onPrimary,
+                          ),
                         ),
                       ),
                     ),
@@ -659,9 +666,9 @@ class _RoutineCard extends ConsumerWidget {
               Container(
                 width: 52,
                 height: 52,
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(16),
+                decoration: ShapeDecoration(
+                  color: theme.scaffoldBackgroundColor,
+                  shape: NeuBorder.of(context, radius: 16, depth: 8),
                 ),
                 child: Icon(_iconFor(routine.icon), color: color, size: 26),
               ),
@@ -689,6 +696,26 @@ class _RoutineCard extends ConsumerWidget {
               IconButton.filled(
                 tooltip: 'Start ${routine.name}',
                 iconSize: 28,
+                style:
+                    IconButton.styleFrom(
+                      elevation: 6,
+                      shadowColor: theme.colorScheme.primary.withValues(
+                        alpha: 0.55,
+                      ),
+                    ).copyWith(
+                      backgroundBuilder: (context, states, child) =>
+                          states.contains(WidgetState.disabled)
+                          ? child!
+                          : DecoratedBox(
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                gradient: AppTheme.primaryGradient(
+                                  theme.colorScheme.primary,
+                                ),
+                              ),
+                              child: child,
+                            ),
+                    ),
                 onPressed: hasSteps
                     ? () => _startRunner(context, routine)
                     : null,
