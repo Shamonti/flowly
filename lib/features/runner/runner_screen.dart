@@ -27,15 +27,15 @@ class RunnerScreen extends ConsumerStatefulWidget {
     required this.routineName,
     this.autoStart = true,
     this.autoNext = true,
-    this.shortVersion = false,
+    this.onlyStepIds,
   });
 
   final String routineId;
   final String routineName;
   final bool autoStart;
 
-  /// Busy-day run: steps flagged `skipInShort` are left out.
-  final bool shortVersion;
+  /// Short-version run: only these steps, picked for this run. Null runs all.
+  final Set<String>? onlyStepIds;
 
   /// The routine's auto-advance setting, snapshotted into the session.
   final bool autoNext;
@@ -102,8 +102,9 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
     var steps = await ref
         .read(stepRepositoryProvider)
         .listByRoutine(widget.routineId);
-    if (widget.shortVersion) {
-      steps = steps.where((s) => !s.skipInShort).toList();
+    final only = widget.onlyStepIds;
+    if (only != null) {
+      steps = steps.where((s) => only.contains(s.id)).toList();
     }
     if (!mounted) return;
     if (steps.isEmpty) {

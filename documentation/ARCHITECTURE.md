@@ -36,7 +36,8 @@ The look follows a soft, raised "calm dashboard" style: a cool gray canvas, floa
 
 - `lib/core/theme/app_theme.dart` holds every color, radius (24 for cards), shadow, button, and input style. Light and dark themes share one builder. Screens style through the theme, not with one-off colors.
 - `lib/core/widgets/soft_widgets.dart` holds the two shared pieces: `ProgressRing` (a rounded-cap circular progress with a centered child) and `StatTile` (tinted icon chip, bold value, muted label).
-- **Home** (`RoutineListScreen`): greeting header with a Settings button, a Today card (routines finished today out of all routines, with a ring), stat tiles (Focus total, Streak, Runs done), routine cards (tap to edit, a play button to start, a menu for edit and delete), and a floating bottom bar with a raised create button and a History button.
+- **Home** (`RoutineListScreen`): greeting header with a Settings button, a Today card (routines finished today out of all routines, with a ring), stat tiles (Focus total, Streak, Runs done), an All/To do/Done filter (no search or sort), routine cards (tap to edit, a play button to start, a menu for short version, edit and delete), and a floating bottom bar: Home, History, a raised create button, Today, and Settings.
+- **Today** (`TodayScreen`, in `routine_list_screen.dart`): active schedules that fire today (`scheduleFiresOn` in `schedule_calculator.dart`), sorted by time, each with its start–end window (start + step total), a done tick or "Starts in / Now / Missed", and a play button. Routines with no reminder today are listed under "Anytime". It reads `activeSchedulesProvider`, which the editor and delete flows invalidate.
 - **Runner** (`RunnerScreen`): a large ring for the current step's countdown, the step title, a "Next up" line, stat tiles (step, routine time left, elapsed time), and Skip and Pause/Resume pill buttons.
 - **History** (`HistoryScreen`): the same stat tiles above a card per completed run.
 
@@ -69,7 +70,9 @@ sequenceDiagram
 
 Timer state uses `stepEndsAt` epoch milliseconds. The app does not rely on counting ticks, so missed ticks after backgrounding, screen-off, or process restore reconcile against wall-clock time.
 
-**Short version (busy days).** Each step has a `skipInShort` flag (`RoutineStep` Hive field 9; defaults to `false`). Starting "Start short version" from the routine card's menu passes `shortVersion: true` to `RunnerScreen`, which drops flagged steps before `start()`. The session stores the steps it actually runs, so restore and history need no extra state. The menu offers the short version only when it leaves out at least one step but not all of them. Reminders always start the full routine.
+**Short version (busy days).** Each step has a `skipInShort` flag (`RoutineStep` Hive field 9; defaults to `false`). "Start short version…" in the routine card's menu (shown when the routine has two or more steps) opens a bottom sheet with a checkbox for each step. Steps without the flag start ticked, and the footer shows the run's length and end time. Start passes the ticked ids as `onlyStepIds` to `RunnerScreen`, which keeps only those steps before `start()`. The selection is for that run only and is never saved. The session stores the steps it actually runs, so restore and history need no extra state. Reminders always start the full routine.
+
+**Owner routines seed.** `seedOwnerRoutines()` (`lib/services/owner_routines_seed.dart`) runs in `main.dart` before `ReminderScheduler.rescheduleAll`. It adds the Morning Routine (10 steps, daily 07:10) and the Night Ritual (17 steps, daily 20:00) from `docs/reference/routinery-screenshots/`. It runs once, guarded by the meta flag `seed.ownerRoutinesV1`, and skips a routine whose name already exists. Delete-all keeps settings, so the seed does not come back after it.
 
 **Estimated end time.** Computed, never stored. The routine card shows now + the total duration. The runner shows "Ends at" as now + the time left in the routine, so the estimate moves later while paused or in overtime. Both use `TimeOfDay.format`, which follows the device's 12h/24h setting.
 
@@ -91,7 +94,7 @@ sequenceDiagram
     App->>RunnerScreen: open routine start prompt
 ```
 
-Reminder notifications open the runner in confirmation mode. They do not auto-start routines.
+Reminder notifications open the runner in confirmation mode. They do not auto-start routines. Their status-bar icon is `@drawable/ic_stat_flowly`, a white vector; `res/raw/keep.xml` stops release shrinking from removing it. The launcher icon is an adaptive icon (`mipmap-anydpi-v26/ic_launcher.xml`) with a monochrome layer. The legacy PNG mipmaps for API < 26 are still the Flutter default.
 
 ## Import and Export Flow
 

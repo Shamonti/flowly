@@ -61,7 +61,9 @@ class ReminderScheduler {
 
   static Future<void> ensureNotificationsInitialized() async {
     if (_notificationsReady) return;
-    const android = AndroidInitializationSettings('@mipmap/ic_launcher');
+    // A monochrome drawable: an adaptive launcher mipmap shows as a blank
+    // square in the status bar.
+    const android = AndroidInitializationSettings('@drawable/ic_stat_flowly');
     await _notifications.initialize(
       settings: const InitializationSettings(android: android),
       onDidReceiveNotificationResponse: (response) {

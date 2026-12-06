@@ -14,6 +14,7 @@ import '../../data/models/schedule.dart';
 import '../../data/repositories/providers.dart';
 import '../../services/history_stats.dart';
 import '../../services/media_store.dart';
+import '../../services/schedule_calculator.dart';
 import '../../services/schedule_reminder_service.dart';
 import '../runner/runner_screen.dart';
 import '../settings/settings_screen.dart';
@@ -35,6 +36,10 @@ final historyEntriesProvider = FutureProvider((ref) {
   return ref.watch(historyRepositoryProvider).list();
 });
 
+final activeSchedulesProvider = FutureProvider<List<Schedule>>((ref) {
+  return ref.watch(scheduleRepositoryProvider).listActive();
+});
+
 enum _RoutineFilter { all, todo, done }
 
 class RoutineListScreen extends ConsumerStatefulWidget {
@@ -45,8 +50,6 @@ class RoutineListScreen extends ConsumerStatefulWidget {
 }
 
 class _RoutineListScreenState extends ConsumerState<RoutineListScreen> {
-  var _query = '';
-  var _sortAz = false;
   var _filter = _RoutineFilter.all;
 
   @override
@@ -64,22 +67,15 @@ class _RoutineListScreenState extends ConsumerState<RoutineListScreen> {
           data: (items) {
             final done = items.where((r) => doneIds.contains(r.id)).length;
             final todo = items.where((r) => !doneIds.contains(r.id)).toList();
-            final q = _query.trim().toLowerCase();
-            final shown = items.where((r) {
-              if (q.isNotEmpty && !r.name.toLowerCase().contains(q)) {
-                return false;
-              }
-              return switch (_filter) {
-                _RoutineFilter.all => true,
-                _RoutineFilter.todo => !doneIds.contains(r.id),
-                _RoutineFilter.done => doneIds.contains(r.id),
-              };
-            }).toList();
-            if (_sortAz) {
-              shown.sort(
-                (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
-              );
-            }
+            final shown = items
+                .where(
+                  (r) => switch (_filter) {
+                    _RoutineFilter.all => true,
+                    _RoutineFilter.todo => !doneIds.contains(r.id),
+                    _RoutineFilter.done => doneIds.contains(r.id),
+                  },
+                )
+                .toList();
             return ListView(
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 128),
               children: [
@@ -88,31 +84,6 @@ class _RoutineListScreenState extends ConsumerState<RoutineListScreen> {
                 if (items.isEmpty)
                   const _EmptyRoutinesView()
                 else ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          onChanged: (v) => setState(() => _query = v),
-                          textInputAction: TextInputAction.search,
-                          decoration: const InputDecoration(
-                            hintText: 'Search routines…',
-                            prefixIcon: Icon(Icons.search_rounded),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      GradientIconButton(
-                        icon: _sortAz
-                            ? Icons.sort_by_alpha_rounded
-                            : Icons.tune_rounded,
-                        tooltip: _sortAz
-                            ? 'Sorted A–Z (tap for default order)'
-                            : 'Sort A–Z',
-                        onPressed: () => setState(() => _sortAz = !_sortAz),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
                   _DailyGoalCard(
                     total: items.length,
                     done: done,
@@ -150,9 +121,7 @@ class _RoutineListScreenState extends ConsumerState<RoutineListScreen> {
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 24),
                       child: Text(
-                        q.isNotEmpty
-                            ? 'No routine matches "${_query.trim()}".'
-                            : _filter == _RoutineFilter.done
+                        _filter == _RoutineFilter.done
                             ? 'Nothing finished yet today.'
                             : 'All done for today.',
                         textAlign: TextAlign.center,
@@ -182,8 +151,10 @@ class _RoutineListScreenState extends ConsumerState<RoutineListScreen> {
       ),
       bottomNavigationBar: _HomeNavBar(
         onCreate: () => _openEditor(context, ref),
-        onHistory: () => _openHistory(context, progress: false),
-        onProgress: () => _openHistory(context, progress: true),
+        onHistory: () => _openHistory(context),
+        onToday: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(builder: (_) => const TodayScreen()),
+        ),
         onSettings: () => _openSettings(context),
       ),
     );
@@ -192,12 +163,9 @@ class _RoutineListScreenState extends ConsumerState<RoutineListScreen> {
 
 const _green = Color(0xFF22B07D);
 
-void _openHistory(BuildContext context, {required bool progress}) =>
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => HistoryScreen(showProgress: progress),
-      ),
-    );
+void _openHistory(BuildContext context) => Navigator.of(
+  context,
+).push(MaterialPageRoute<void>(builder: (_) => const HistoryScreen()));
 
 void _openSettings(BuildContext context) =>
     Navigator.of(context)
@@ -451,13 +419,13 @@ class _HomeNavBar extends StatelessWidget {
   const _HomeNavBar({
     required this.onCreate,
     required this.onHistory,
-    required this.onProgress,
+    required this.onToday,
     required this.onSettings,
   });
 
   final VoidCallback onCreate;
   final VoidCallback onHistory;
-  final VoidCallback onProgress;
+  final VoidCallback onToday;
   final VoidCallback onSettings;
 
   @override
@@ -494,9 +462,9 @@ class _HomeNavBar extends StatelessWidget {
                       const SizedBox(width: 84),
                       Expanded(
                         child: _NavItem(
-                          icon: Icons.bar_chart_rounded,
-                          label: 'Progress',
-                          onTap: onProgress,
+                          icon: Icons.view_timeline_outlined,
+                          label: 'Today',
+                          onTap: onToday,
                         ),
                       ),
                       Expanded(
@@ -787,6 +755,222 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
             onRetry: () => ref.invalidate(historyEntriesProvider),
           ),
           loading: () => const Center(child: CircularProgressIndicator()),
+        ),
+      ),
+    );
+  }
+}
+
+/// Today's plan: each routine scheduled today with its start → end window,
+/// whether it is done, and routines with no reminder today as "Anytime".
+class TodayScreen extends ConsumerWidget {
+  const TodayScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final now = DateTime.now();
+    final routines = ref.watch(routinesProvider);
+    final schedules = ref.watch(activeSchedulesProvider);
+    final entries =
+        ref.watch(historyEntriesProvider).asData?.value ??
+        const <HistoryEntry>[];
+    final doneIds = routineIdsDoneOn(entries, now);
+    return Scaffold(
+      body: SafeArea(
+        child: switch ((routines, schedules)) {
+          (AsyncData(value: final items), AsyncData(value: final active)) =>
+            Builder(
+              builder: (context) {
+                final byId = {for (final r in items) r.id: r};
+                final planned =
+                    active
+                        .where(
+                          (s) =>
+                              byId.containsKey(s.routineId) &&
+                              scheduleFiresOn(s.repeatPattern, now),
+                        )
+                        .toList()
+                      ..sort((a, b) => a.timeOfDay.compareTo(b.timeOfDay));
+                final plannedIds = {for (final s in planned) s.routineId};
+                final anytime = items
+                    .where((r) => !plannedIds.contains(r.id))
+                    .toList();
+                return ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+                  children: [
+                    Row(
+                      children: [
+                        NeuIconButton(
+                          icon: Icons.arrow_back_rounded,
+                          tooltip: 'Back',
+                          onPressed: () => Navigator.of(context).maybePop(),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Today',
+                                style: theme.textTheme.headlineSmall?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              Text(
+                                _shortDate(now),
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 22),
+                    if (planned.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 28),
+                        child: Text(
+                          'No routines scheduled today.\n'
+                          'Add a reminder in a routine to plan it here.',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            color: muted,
+                          ),
+                        ),
+                      ),
+                    for (final s in planned) ...[
+                      _TodayTile(
+                        routine: byId[s.routineId]!,
+                        start: _parseTimeOfDay(s.timeOfDay),
+                        done: doneIds.contains(s.routineId),
+                      ),
+                      const SizedBox(height: 14),
+                    ],
+                    if (anytime.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      _SectionTitle('Anytime', trailing: '${anytime.length}'),
+                      const SizedBox(height: 12),
+                      for (final r in anytime) ...[
+                        _TodayTile(routine: r, done: doneIds.contains(r.id)),
+                        const SizedBox(height: 14),
+                      ],
+                    ],
+                  ],
+                );
+              },
+            ),
+          (AsyncError(:final error), _) || (_, AsyncError(:final error)) =>
+            _LoadErrorView(
+              message: 'Could not load today.',
+              detail: '$error',
+              onRetry: () => ref
+                ..invalidate(routinesProvider)
+                ..invalidate(activeSchedulesProvider),
+            ),
+          _ => const Center(child: CircularProgressIndicator()),
+        },
+      ),
+    );
+  }
+}
+
+class _TodayTile extends ConsumerWidget {
+  const _TodayTile({required this.routine, required this.done, this.start});
+
+  final Routine routine;
+  final bool done;
+
+  /// Scheduled start today; null for an unscheduled routine.
+  final TimeOfDay? start;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final steps =
+        ref.watch(routineStepsProvider(routine.id)).asData?.value ??
+        const <RoutineStep>[];
+    final secs = steps.fold<int>(0, (sum, s) => sum + s.durationSecs);
+    final now = DateTime.now();
+    String detail = _formatDuration(secs);
+    String? status;
+    final start = this.start;
+    if (start != null) {
+      final from = DateTime(
+        now.year,
+        now.month,
+        now.day,
+        start.hour,
+        start.minute,
+      );
+      final to = from.add(Duration(seconds: secs));
+      detail =
+          '${start.format(context)} – ${TimeOfDay.fromDateTime(to).format(context)} · $detail';
+      if (!done) {
+        status = now.isBefore(from)
+            ? 'Starts in ${_formatDuration(from.difference(now).inSeconds + 59)}'
+            : now.isBefore(to)
+            ? 'Now'
+            : 'Missed';
+      }
+    }
+    final color = _parseColor(routine.color);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            Container(
+              width: 48,
+              height: 48,
+              decoration: ShapeDecoration(
+                color: theme.scaffoldBackgroundColor,
+                shape: NeuBorder.of(context, radius: 14, depth: 6),
+              ),
+              child: Icon(_iconFor(routine.icon), color: color),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    routine.name,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      decoration: done ? TextDecoration.lineThrough : null,
+                      color: done ? muted : null,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    detail,
+                    style: theme.textTheme.bodySmall?.copyWith(color: muted),
+                  ),
+                  if (status != null) ...[
+                    const SizedBox(height: 6),
+                    TagPill(label: status, color: color),
+                  ],
+                ],
+              ),
+            ),
+            if (done)
+              const Icon(Icons.check_circle_rounded, color: _green, size: 32)
+            else
+              GradientIconButton(
+                tooltip: 'Start ${routine.name}',
+                icon: Icons.play_arrow_rounded,
+                size: 44,
+                circle: true,
+                onPressed: steps.isEmpty
+                    ? null
+                    : () => _startRunner(context, routine),
+              ),
+          ],
         ),
       ),
     );
@@ -1182,14 +1366,6 @@ class _EmptyRoutinesView extends ConsumerWidget {
                 child: const Text('Create routine'),
               ),
             ),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton(
-                onPressed: () => _addMorningSample(ref),
-                child: const Text('Use Morning sample'),
-              ),
-            ),
           ],
         ),
       ),
@@ -1212,18 +1388,9 @@ class _RoutineCard extends ConsumerWidget {
       data: (items) => items.isNotEmpty,
       orElse: () => false,
     );
-    // Short version is offered only if it drops some steps but not all.
-    final shortSteps = steps.maybeWhen(
-      data: (items) => items.where((s) => !s.skipInShort).toList(),
-      orElse: () => const <RoutineStep>[],
-    );
-    final hasShort =
-        shortSteps.isNotEmpty &&
-        shortSteps.length < (steps.asData?.value.length ?? 0);
-    final shortSecs = shortSteps.fold<int>(
-      0,
-      (s, step) => s + step.durationSecs,
-    );
+    // A short version only makes sense with something to leave out.
+    final stepList = steps.asData?.value ?? const <RoutineStep>[];
+    final hasShort = stepList.length >= 2;
     final muted = theme.colorScheme.onSurfaceVariant;
     final Widget summary = steps.maybeWhen(
       data: (items) {
@@ -1324,18 +1491,16 @@ class _RoutineCard extends ConsumerWidget {
                 tooltip: 'More for ${routine.name}',
                 onSelected: (value) {
                   if (value == 'short') {
-                    _startRunner(context, routine, short: true);
+                    _pickShortVersion(context, routine, stepList);
                   }
                   if (value == 'edit') _openEditor(context, ref, routine);
                   if (value == 'delete') _confirmDelete(context, ref, routine);
                 },
                 itemBuilder: (context) => [
                   if (hasShort)
-                    PopupMenuItem(
+                    const PopupMenuItem(
                       value: 'short',
-                      child: Text(
-                        'Start short version (${_formatDuration(shortSecs)})',
-                      ),
+                      child: Text('Start short version…'),
                     ),
                   const PopupMenuItem(
                     value: 'edit',
@@ -1355,10 +1520,127 @@ class _RoutineCard extends ConsumerWidget {
   }
 }
 
+/// Lets the user pick this run's steps; saved `skipInShort` flags only set
+/// the starting selection, nothing picked here is stored.
+Future<void> _pickShortVersion(
+  BuildContext context,
+  Routine routine,
+  List<RoutineStep> steps,
+) async {
+  final picked = await showModalBottomSheet<Set<String>>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (_) => _ShortVersionSheet(routine: routine, steps: steps),
+  );
+  if (picked == null || !context.mounted) return;
+  await _startRunner(context, routine, onlyStepIds: picked);
+}
+
+class _ShortVersionSheet extends StatefulWidget {
+  const _ShortVersionSheet({required this.routine, required this.steps});
+
+  final Routine routine;
+  final List<RoutineStep> steps;
+
+  @override
+  State<_ShortVersionSheet> createState() => _ShortVersionSheetState();
+}
+
+class _ShortVersionSheetState extends State<_ShortVersionSheet> {
+  late final _picked = {
+    for (final s in widget.steps)
+      if (!s.skipInShort) s.id,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final secs = widget.steps
+        .where((s) => _picked.contains(s.id))
+        .fold<int>(0, (sum, s) => sum + s.durationSecs);
+    final ends = TimeOfDay.fromDateTime(
+      DateTime.now().add(Duration(seconds: secs)),
+    ).format(context);
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+            child: Text(
+              'Short ${widget.routine.name}',
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text(
+              'Pick the steps for this run only.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          Flexible(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final s in widget.steps)
+                  CheckboxListTile(
+                    value: _picked.contains(s.id),
+                    title: Text(s.title),
+                    secondary: Text(formatDurationInput(s.durationSecs)),
+                    controlAffinity: ListTileControlAffinity.leading,
+                    onChanged: (v) => setState(
+                      () => v == true ? _picked.add(s.id) : _picked.remove(s.id),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _picked.isEmpty
+                          ? 'Pick at least one step'
+                          : '${_formatDuration(secs)} · ends $ends',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  FilledButton(
+                    onPressed: _picked.isEmpty
+                        ? null
+                        : () => Navigator.of(context).pop(_picked),
+                    child: const Text('Start'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 Future<void> _startRunner(
   BuildContext context,
   Routine routine, {
-  bool short = false,
+  Set<String>? onlyStepIds,
 }) async {
   // The card is unmounted while a session runs (startup screen swaps home
   // for the runner), so hold the container, not this widget's ref.
@@ -1369,7 +1651,7 @@ Future<void> _startRunner(
         routineId: routine.id,
         routineName: routine.name,
         autoNext: routine.autoNext,
-        shortVersion: short,
+        onlyStepIds: onlyStepIds,
       ),
     ),
   );
@@ -1396,6 +1678,7 @@ const _icons = [
   _Choice('Home', 'home'),
   _Choice('Walk', 'walk'),
   _Choice('Checklist', 'checklist'),
+  _Choice('Night', 'night'),
 ];
 
 Future<void> _openEditor(
@@ -1408,7 +1691,9 @@ Future<void> _openEditor(
       builder: (_) => RoutineEditorScreen(routine: routine),
     ),
   );
-  ref.invalidate(routinesProvider);
+  ref
+    ..invalidate(routinesProvider)
+    ..invalidate(activeSchedulesProvider);
   if (routine != null) ref.invalidate(routineStepsProvider(routine.id));
 }
 
@@ -1461,50 +1746,14 @@ Future<void> _confirmDelete(
   await routineRepository.delete(routine.id);
   ref
     ..invalidate(routinesProvider)
+    ..invalidate(activeSchedulesProvider)
     ..invalidate(routineStepsProvider(routine.id));
-}
-
-Future<void> _addMorningSample(WidgetRef ref) async {
-  final now = DateTime.now().toUtc();
-  final routineId = _newId('routine');
-  await ref
-      .read(routineRepositoryProvider)
-      .save(
-        Routine(
-          id: routineId,
-          name: 'Morning',
-          color: '#0EA5A4',
-          icon: 'sunny',
-          createdAt: now,
-          updatedAt: now,
-          isTemplate: false,
-        ),
-      );
-  final stepRepository = ref.read(stepRepositoryProvider);
-  for (final step in [
-    const ('Hydrate', 60, 'Drink water.'),
-    const ('Stretch', 180, 'Wake up gently.'),
-    const ('Plan day', 300, 'Pick the next clear action.'),
-  ].indexed) {
-    await stepRepository.save(
-      RoutineStep(
-        id: _newId('step'),
-        routineId: routineId,
-        order: step.$1,
-        title: step.$2.$1,
-        durationSecs: step.$2.$2,
-        notes: step.$2.$3,
-      ),
-    );
-  }
-  ref
-    ..invalidate(routinesProvider)
-    ..invalidate(routineStepsProvider(routineId));
 }
 
 IconData _iconFor(String value) {
   return switch (value) {
     'home' => Icons.home_outlined,
+    'night' => Icons.bedtime_outlined,
     'walk' => Icons.directions_walk,
     'checklist' => Icons.checklist,
     _ => Icons.wb_sunny_outlined,

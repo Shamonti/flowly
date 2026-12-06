@@ -113,3 +113,26 @@ Not checked: backup export/import on device.
 
 `flutter test integration_test` FAILS at `flowly_happy_paths_test.dart:131`: History has no "Completed Flow Test". The test starts the session directly and none of this change touches history. It probably predates this change, since integration tests were last unverified before the redesign; not investigated.
 Seen but not fixed (pre-existing): the editor save rebuilds `Schedule` without `alarm`, so editing a routine that has an imported `alarm: true` reminder turns it back into a quiet notification. The editor has no alarm switch.
+
+## 2026-12-06 — App icon, short-version picker, Today tab, owner routines, home cleanup
+
+Plan: `docs/superpowers/plans/2026-12-06-icon-short-picker-today-seed.md`.
+
+- **Icon:** adaptive launcher icon (vector sun over waves on `#0EA5A4`, with a monochrome layer), `ic_stat_flowly` notification glyph with `res/raw/keep.xml`, and the label is now "Flowly". The legacy PNG mipmaps (API < 26) are still the Flutter logo.
+- **Short version:** the card menu's "Start short version…" (2+ steps) opens a checkbox sheet pre-ticked from `skipInShort`. `RunnerScreen(onlyStepIds:)` replaces `shortVersion`. The selection is not saved.
+- **Home:** search bar, A–Z sort button and "Use Morning sample" removed. The bottom bar's Progress is replaced by **Today** (`TodayScreen`): today's schedules with start–end, done/Starts in/Now/Missed, plus Anytime.
+- **Seed:** `seedOwnerRoutines()` in `main.dart` before `rescheduleAll`. Morning Routine has 10 steps (4955 s, steps 2–4 skip in short, daily 07:10). Night Ritual has 17 steps (10230 s, daily 20:00). It runs once (`seed.ownerRoutinesV1`) and skips existing names. New `night` icon.
+- **Tests:** +7 (seed ×3, `scheduleFiresOn`, short picker rewrite, no search/sort, Today tab). `flutter analyze` clean, `flutter test` 77/77.
+
+Checked on emulator-5554:
+- The splash/launcher icon renders.
+- Both routines are seeded, with correct step counts and durations.
+- Home has no search or sort; the bottom bar is Home/History/+/Today/Settings.
+- Today shows 7:10–8:32 AM (Missed) and 8:00–10:50 PM (Starts in 4h 59m).
+- The short sheet pre-ticks 7/10 (1h 5m). Unticking Brush and starting gives a runner with "Step 1 of 6".
+
+Not checked: themed icon with Material You, the reminder notification's small icon, a release build, and the API < 26 icon.
+
+`flutter test integration_test` still FAILS at `flowly_happy_paths_test.dart:131` ("Completed Flow Test"), the same failure as recorded above. It is not touched by this change.
+
+Seen, not fixed (pre-existing): after the integration test reinstalled the app (POST_NOTIFICATIONS not granted), cold starts sat on the splash for well over 30 s several times. `main()` awaits `requestNotificationsPermission()` before `runApp`, which is a likely suspect. After `pm grant` plus a reinstall, startup reached `runApp` in ~4 s. The root cause was not pinned down; worth moving the permission request after the first frame.

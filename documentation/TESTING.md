@@ -27,8 +27,8 @@ flutter test integration_test -d <device-id>
 
 ## Coverage by Test Type
 
-- **Unit tests:** Models, Hive repositories, import validation, backup rollback, history stats (including routines finished today), schedule calculator, runner task handler, and session controller timing.
-- **Widget tests:** Home dashboard (Today progress, stat tiles, disabled Start without steps), routine list, create flow, delete confirmation through the card menu, history screen, restored session startup, reminder startup, and runner screen controls.
+- **Unit tests:** Models, Hive repositories, import validation, backup rollback, history stats (including routines finished today), schedule calculator (including `scheduleFiresOn`), owner routines seed (steps, totals, schedules, run-once, name skip), runner task handler, and session controller timing.
+- **Widget tests:** Home dashboard (Today progress, stat tiles, disabled Start without steps, no search or sort), routine list, create flow, delete confirmation through the card menu, short-version picker, Today tab, history screen, restored session startup, reminder startup, and runner screen controls.
 - **Integration tests:** Create a routine, add two short steps, complete a run through the session controller, verify history, export, clear local data, import, and verify restoration.
 
 ## Running on the Emulator
@@ -51,7 +51,9 @@ Run these on a physical Android device before release:
 - **Foreground controls:** Use notification Pause, Resume, and Skip while the app is backgrounded.
 - **Delete all:** Create routines, history, reminder, and imported media, then run delete-all and confirm local data is gone.
 - **Import validation:** Try invalid JSON, a file larger than 2MB, unsupported schema, path traversal, and valid backup import.
-- **Short version and end time:** Flag two steps "Skip on busy days", open the card's menu, pick "Start short version", and confirm the step count drops by two and "Ends at" matches now + time left. Export, import, and confirm the flags survive.
+- **Short version and end time:** Flag two steps "Skip on busy days", open the card's menu, and pick "Start short version…". Confirm those two start unticked. Untick one more, Start, and confirm the step count matches the ticks and "Ends at" matches now + time left. Export, import, and confirm the flags survive.
+- **Owner routines:** On a fresh install, confirm Morning Routine (10 steps, 1h 22m) and Night Ritual (17 steps, 2h 50m) appear once. Relaunch and confirm there are no duplicates. Today shows 7:10–8:32 AM and 8:00–10:50 PM.
+- **App icon:** The launcher shows the sun-over-waves icon, the themed icon works with Material You on, and a reminder shows the white glyph in the status bar.
 - **TalkBack:** Navigate routine list, editor, runner, settings, import preview, and destructive dialogs with TalkBack enabled.
 - **Permissions:** Fresh install on Android 13 or later, start a routine, and confirm notification permission rationale and OS prompt are understandable.
 

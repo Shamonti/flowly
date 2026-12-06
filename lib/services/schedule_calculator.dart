@@ -15,13 +15,14 @@ DateTime nextScheduleFire(Schedule schedule, DateTime now) {
   if (!candidate.isAfter(now)) {
     candidate = candidate.add(const Duration(days: 1));
   }
-  while (!_matchesRepeat(schedule.repeatPattern, candidate)) {
+  while (!scheduleFiresOn(schedule.repeatPattern, candidate)) {
     candidate = candidate.add(const Duration(days: 1));
   }
   return candidate;
 }
 
-bool _matchesRepeat(String pattern, DateTime day) {
+/// Whether a schedule with this repeat pattern fires on [day].
+bool scheduleFiresOn(String pattern, DateTime day) {
   return switch (pattern) {
     'weekdays' => day.weekday <= DateTime.friday,
     'weekends' => day.weekday >= DateTime.saturday,

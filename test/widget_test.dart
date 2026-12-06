@@ -78,8 +78,9 @@ void main() {
     expect(find.text('Cancel'), findsOneWidget);
   });
 
-  testWidgets('card shows end time and offers short version only when it '
-      'drops some steps', (tester) async {
+  testWidgets('card shows end time and short version opens a step picker', (
+    tester,
+  ) async {
     final routines = _FakeRoutineRepository()
       ..seed(
         Routine(
@@ -117,12 +118,29 @@ void main() {
     }
 
     await openMenu();
-    expect(find.textContaining('Start short version'), findsOneWidget);
+    await tester.tap(find.text('Start short version…'));
+    await tester.pumpAndSettle();
 
-    // Every step skipped would leave an empty run: no short option.
+    // Saved "skip on busy days" flags only set the starting selection.
+    bool? checked(String title) => tester
+        .widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, title))
+        .value;
+    expect(checked('Water'), isTrue);
+    expect(checked('Meditation'), isFalse);
+    FilledButton start() =>
+        tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Start'));
+    expect(start().onPressed, isNotNull);
+
+    await tester.tap(find.text('Water'));
+    await tester.pumpAndSettle();
+    expect(checked('Water'), isFalse);
+    expect(find.text('Pick at least one step'), findsOneWidget);
+    expect(start().onPressed, isNull);
+
+    // One step leaves nothing to drop: no short option.
     await tester.tapAt(Offset.zero);
     await tester.pumpAndSettle();
-    await steps.save(step('Water', 0, skip: true));
+    await steps.delete('Meditation');
     final container = ProviderScope.containerOf(
       tester.element(find.byType(MaterialApp)),
     );
@@ -130,6 +148,73 @@ void main() {
     await tester.pumpAndSettle();
     await openMenu();
     expect(find.textContaining('Start short version'), findsNothing);
+  });
+
+  testWidgets('home has no search bar or sort button', (tester) async {
+    final routines = _FakeRoutineRepository()
+      ..seed(_routine('morning', 'Morning'));
+
+    await tester.pumpFlowly(routines: routines);
+
+    expect(find.byType(TextField), findsNothing);
+    expect(find.byTooltip('Sort A–Z'), findsNothing);
+    expect(find.byTooltip('Progress'), findsNothing);
+    expect(find.byTooltip('Today'), findsOneWidget);
+  });
+
+  testWidgets('Today tab plans scheduled routines and marks done ones', (
+    tester,
+  ) async {
+    final routines = _FakeRoutineRepository()
+      ..seed(_routine('morning', 'Morning'))
+      ..seed(_routine('evening', 'Evening'));
+    final steps = _FakeStepRepository();
+    await steps.save(
+      const RoutineStep(
+        id: 'water',
+        routineId: 'morning',
+        order: 0,
+        title: 'Water',
+        durationSecs: 600,
+        notes: '',
+      ),
+    );
+    final schedules = _FakeScheduleRepository();
+    await schedules.save(
+      const Schedule(
+        id: 'morning-daily',
+        routineId: 'morning',
+        timeOfDay: '00:00',
+        repeatPattern: 'daily',
+        active: true,
+      ),
+    );
+    final history = _FakeHistoryRepository()
+      ..seed(
+        HistoryEntry(
+          id: 'history-1',
+          routineId: 'morning',
+          startedAt: DateTime.now(),
+          endedAt: DateTime.now(),
+          stepsCompleted: 1,
+          totalTimeSecs: 600,
+        ),
+      );
+
+    await tester.pumpFlowly(
+      routines: routines,
+      steps: steps,
+      schedules: schedules,
+      history: history,
+    );
+    await tester.tap(find.byTooltip('Today'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('12:00 AM – 12:10 AM · 10m'), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
+    // No reminder today: listed under Anytime.
+    expect(find.text('Anytime'), findsOneWidget);
+    expect(find.text('Evening'), findsOneWidget);
   });
 
   testWidgets('a running session on disk reopens the runner on startup', (

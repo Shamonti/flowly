@@ -35,4 +35,14 @@ void main() {
 
     expect(nextScheduleFire(weekdaySchedule, now), DateTime(2026, 1, 5, 9, 30));
   });
+
+  test('scheduleFiresOn matches the repeat pattern', () {
+    final saturday = DateTime(2026, 1, 3);
+    final monday = DateTime(2026, 1, 5);
+    expect(scheduleFiresOn('daily', saturday), isTrue);
+    expect(scheduleFiresOn('weekdays', saturday), isFalse);
+    expect(scheduleFiresOn('weekdays', monday), isTrue);
+    expect(scheduleFiresOn('weekends', saturday), isTrue);
+    expect(scheduleFiresOn('weekends', monday), isFalse);
+  });
 }

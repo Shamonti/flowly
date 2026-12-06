@@ -90,7 +90,7 @@ void main() {
   Future<void> pumpRunner(
     WidgetTester tester, {
     bool autoNext = true,
-    bool shortVersion = false,
+    Set<String>? onlyStepIds,
     Map<String, bool> flags = const {},
     List<RoutineStep>? stepsOverride,
   }) async {
@@ -115,7 +115,7 @@ void main() {
             routineId: 'routine-1',
             routineName: 'Morning',
             autoNext: autoNext,
-            shortVersion: shortVersion,
+            onlyStepIds: onlyStepIds,
           ),
         ),
       ),
@@ -143,12 +143,12 @@ void main() {
     expect(skipSize.height, greaterThanOrEqualTo(56));
   });
 
-  testWidgets('short version leaves out flagged steps and shows end time', (
+  testWidgets('short version runs only the picked steps and shows end time', (
     tester,
   ) async {
     await pumpRunner(
       tester,
-      shortVersion: true,
+      onlyStepIds: {'step-1', 'step-2'},
       stepsOverride: [
         steps[0],
         const RoutineStep(
