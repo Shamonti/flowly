@@ -48,6 +48,7 @@ class ImportStep {
     required this.notes,
     required this.isBreak,
     this.skipInShort = false,
+    this.autoNext = false,
     this.audio,
     this.image,
   });
@@ -58,6 +59,7 @@ class ImportStep {
   final String notes;
   final bool isBreak;
   final bool skipInShort;
+  final bool autoNext;
   final ImportMedia? audio;
   final ImportMedia? image;
 }
@@ -84,7 +86,6 @@ class ImportRoutine {
     required this.isTemplate,
     required this.steps,
     required this.schedules,
-    this.autoNext = true,
   });
 
   final String name;
@@ -93,7 +94,6 @@ class ImportRoutine {
   final bool isTemplate;
   final List<ImportStep> steps;
   final List<ImportSchedule> schedules;
-  final bool autoNext;
 }
 
 class ImportBundle {
@@ -198,10 +198,7 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
     if (isTemplate is! bool) {
       errors.add('Routine $i: isTemplate invalid.');
     }
-    final autoNext = routine['autoNext'] ?? true;
-    if (autoNext is! bool) {
-      errors.add('Routine $i: autoNext invalid.');
-    }
+    // An old per-routine `autoNext` key is ignored: Auto-next is per step.
 
     final stepsRaw = routine['steps'];
     if (stepsRaw is! List || stepsRaw.length > kMaxStepsPerRoutine) {
@@ -238,6 +235,11 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
       if (skipInShort is! bool) {
         errors.add('Routine $i step $j: skipInShort invalid.');
       }
+      // Optional: backups made before per-step Auto-next have no key.
+      final autoNext = step['autoNext'] ?? false;
+      if (autoNext is! bool) {
+        errors.add('Routine $i step $j: autoNext invalid.');
+      }
 
       final audio = _media(
         step['audio'],
@@ -258,7 +260,8 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
           order is int &&
           durationSecs is int &&
           isBreak is bool &&
-          skipInShort is bool) {
+          skipInShort is bool &&
+          autoNext is bool) {
         steps.add(
           ImportStep(
             order: order,
@@ -267,6 +270,7 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
             notes: notes,
             isBreak: isBreak,
             skipInShort: skipInShort,
+            autoNext: autoNext,
             audio: audio,
             image: image,
           ),
@@ -325,8 +329,7 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
         _colorPattern.hasMatch(color) &&
         icon != null &&
         icon.isNotEmpty &&
-        isTemplate is bool &&
-        autoNext is bool) {
+        isTemplate is bool) {
       routines.add(
         ImportRoutine(
           name: name,
@@ -335,7 +338,6 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
           isTemplate: isTemplate,
           steps: steps,
           schedules: schedules,
-          autoNext: autoNext,
         ),
       );
       preview.add(ImportPreviewItem(name: name, stepCount: steps.length));

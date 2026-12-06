@@ -68,6 +68,28 @@ void main() {
     expect(bad.errors.join(), contains('skipInShort invalid'));
   });
 
+  test('step autoNext is optional, bool-only; old routine key is ignored', () {
+    Map<String, Object?> withFlag(Object? value) {
+      final json = _golden();
+      final routine = (json['routines'] as List)[0] as Map<String, Object?>;
+      routine['autoNext'] = true; // Pre per-step backups had this.
+      ((routine['steps'] as List)[0] as Map<String, Object?>)['autoNext'] =
+          value;
+      return json;
+    }
+
+    final missing = validateImport(_bytes(_golden()));
+    expect(missing.bundle!.routines.single.steps.single.autoNext, isFalse);
+
+    final ok = validateImport(_bytes(withFlag(true)));
+    expect(ok.ok, isTrue);
+    expect(ok.bundle!.routines.single.steps.single.autoNext, isTrue);
+
+    final bad = validateImport(_bytes(withFlag('yes')));
+    expect(bad.ok, isFalse);
+    expect(bad.errors.join(), contains('autoNext invalid'));
+  });
+
   test('accepts a golden fixture with embedded media', () {
     final bytes = utf8.encode('fake-audio-bytes');
     final json = _golden(

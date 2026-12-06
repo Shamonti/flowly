@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/clock.dart';
 import '../../core/widgets/soft_widgets.dart';
 import '../../data/models/routine_step.dart';
 import '../../data/repositories/providers.dart';
@@ -26,7 +27,6 @@ class RunnerScreen extends ConsumerStatefulWidget {
     required this.routineId,
     required this.routineName,
     this.autoStart = true,
-    this.autoNext = true,
     this.onlyStepIds,
   });
 
@@ -36,9 +36,6 @@ class RunnerScreen extends ConsumerStatefulWidget {
 
   /// Short-version run: only these steps, picked for this run. Null runs all.
   final Set<String>? onlyStepIds;
-
-  /// The routine's auto-advance setting, snapshotted into the session.
-  final bool autoNext;
 
   @override
   ConsumerState<RunnerScreen> createState() => _RunnerScreenState();
@@ -53,11 +50,23 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
   /// Set while the breathing warm-up plays; the run starts after it.
   List<RoutineStep>? _introSteps;
 
+  /// Identifies the step whose time's-up alert already fired, so it fires
+  /// once per step (again after the time is changed, or in a new run).
+  String? _alertedKey;
+
+  /// Two runners can be alive at once (one pushed from a card, one swapped
+  /// in by the startup screen underneath). Only the newest one acts on
+  /// notification buttons, alerts and audio, so a Done isn't applied twice.
+  static _RunnerScreenState? _owner;
+  bool get _isOwner => identical(_owner, this);
+
   @override
   void initState() {
     super.initState();
+    _owner = this;
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       ref.read(sessionControllerProvider.notifier).tick();
+      _checkTimeUp();
       if (mounted) setState(() {});
     });
     FlutterForegroundTask.addTaskDataCallback(_onTaskData);
@@ -76,6 +85,7 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
 
   @override
   void dispose() {
+    if (_isOwner) _owner = null;
     _ticker?.cancel();
     unawaited(_noise.stop());
     unawaited(_voice?.stop());
@@ -133,15 +143,41 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
                   isBreak: s.isBreak,
                   notes: s.notes,
                   imagePath: s.imagePath,
+                  autoNext: s.autoNext,
                 ),
               )
               .toList(),
-          autoNext: widget.autoNext,
         );
+  }
+
+  void _checkTimeUp() {
+    final session = ref.read(sessionControllerProvider);
+    if (!_isOwner ||
+        session == null ||
+        session.phase != RunnerPhase.running ||
+        !session.isTimeUpAt(ref.read(clockProvider).now())) {
+      return;
+    }
+    final key =
+        '${session.startedAtMs}:${session.currentIndex}:'
+        '${session.currentStep.durationSecs}';
+    if (key == _alertedKey) return;
+    _alertedKey = key;
+    _alertTimeUp(session);
+  }
+
+  /// Spoken alert (follows the mute setting) plus "time's up" in the
+  /// notification text. Also what "Notify again" calls.
+  void _alertTimeUp(RunnerSession session) {
+    final voice = ref.read(voiceGuideProvider);
+    _voice = voice;
+    unawaited(voice.timeUp(session.currentStep));
+    unawaited(_syncForegroundService(session, session));
   }
 
   /// Voice on each new step; background noise follows running/paused.
   void _onSessionAudio(RunnerSession? previous, RunnerSession? next) {
+    if (!_isOwner) return;
     if (next == null || next.phase == RunnerPhase.completed) {
       unawaited(_noise.stop());
       return;
@@ -165,7 +201,7 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
   }
 
   void _onTaskData(Object data) {
-    if (data is! String) return;
+    if (data is! String || !_isOwner) return;
     // Delivered live, so the durable fallback the task handler wrote isn't
     // needed; drop it so a later restart doesn't replay a stale action.
     unawaited(RunnerForegroundService.clearPendingAction());
@@ -181,6 +217,8 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
         notifier.resume();
       case RunnerNotificationActions.skip:
         notifier.skip();
+      case RunnerNotificationActions.done:
+        notifier.markDone();
     }
   }
 
@@ -203,6 +241,8 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
       title: widget.routineName,
       text: paused
           ? '${next.currentStep.title} (paused)'
+          : next.isTimeUpAt(ref.read(clockProvider).now())
+          ? "${next.currentStep.title} · time's up"
           : next.currentStep.title,
       paused: paused,
     );
@@ -228,7 +268,14 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
     );
     if (confirmed != true) return;
     ref.read(sessionControllerProvider.notifier).reset();
-    if (mounted) Navigator.of(context).pop();
+    _leave();
+  }
+
+  /// A restored runner is the app's root page (the startup screen swaps it
+  /// in); popping that leaves a black screen, and the reset already shows
+  /// the routine list in its place.
+  void _leave() {
+    if (mounted && Navigator.of(context).canPop()) Navigator.of(context).pop();
   }
 
   @override
@@ -283,7 +330,7 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
                   routineName: widget.routineName,
                   onEditLeave: () {
                     ref.read(sessionControllerProvider.notifier).reset();
-                    Navigator.of(context).pop();
+                    _leave();
                   },
                 )
               : widget.autoStart
@@ -295,6 +342,7 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
         : _RunnerBody(
             session: session,
             onExit: () => Navigator.of(context).pop(),
+            onNotifyAgain: () => _alertTimeUp(session),
           );
   }
 }
@@ -395,10 +443,15 @@ class _RunnerHeader extends StatelessWidget {
 }
 
 class _RunnerBody extends ConsumerWidget {
-  const _RunnerBody({required this.session, required this.onExit});
+  const _RunnerBody({
+    required this.session,
+    required this.onExit,
+    required this.onNotifyAgain,
+  });
 
   final RunnerSession session;
   final VoidCallback onExit;
+  final VoidCallback onNotifyAgain;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -408,11 +461,11 @@ class _RunnerBody extends ConsumerWidget {
     final notifier = ref.read(sessionControllerProvider.notifier);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final now = DateTime.now();
+    final now = ref.read(clockProvider).now();
     final step = session.currentStep;
     final remaining = session.remainingSecsAt(now);
     final overtime = session.overtimeSecsAt(now);
-    final timeUp = !session.autoNext && remaining == 0;
+    final timeUp = session.isTimeUpAt(now);
     final paused = session.phase == RunnerPhase.paused;
     final stepProgress = step.durationSecs <= 0
         ? 0.0
@@ -430,8 +483,8 @@ class _RunnerBody extends ConsumerWidget {
         ? null
         : ref.watch(mediaStoreProvider).asData?.value.resolve(step.imagePath!);
     // Ring shrinks on short screens so controls never get pushed off.
-    final ringSize = (MediaQuery.sizeOf(context).height * 0.36).clamp(
-      180.0,
+    final ringSize = (MediaQuery.sizeOf(context).height * 0.30).clamp(
+      160.0,
       300.0,
     );
 
@@ -489,7 +542,7 @@ class _RunnerBody extends ConsumerWidget {
                       style: theme.textTheme.displaySmall?.copyWith(
                         fontWeight: FontWeight.w800,
                         letterSpacing: -1,
-                        color: timeUp ? scheme.primary : null,
+                        color: timeUp ? scheme.error : null,
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
@@ -500,8 +553,10 @@ class _RunnerBody extends ConsumerWidget {
                           ? "Time's up"
                           : 'remaining',
                       style: theme.textTheme.titleSmall?.copyWith(
-                        color: paused || timeUp
+                        color: paused
                             ? scheme.primary
+                            : timeUp
+                            ? scheme.error
                             : scheme.onSurfaceVariant,
                         fontWeight: paused || timeUp ? FontWeight.w700 : null,
                       ),
@@ -511,7 +566,24 @@ class _RunnerBody extends ConsumerWidget {
               ),
             ),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 12),
+          Center(
+            child: timeUp
+                ? ActionChip(
+                    avatar: const Icon(
+                      Icons.notifications_active_outlined,
+                      size: 18,
+                    ),
+                    label: const Text('Notify again'),
+                    onPressed: onNotifyAgain,
+                  )
+                : _TimeAdjustChip(
+                    label: _shortDuration(step.durationSecs),
+                    onMinus: () => notifier.adjustTime(-60),
+                    onPlus: () => notifier.adjustTime(60),
+                  ),
+          ),
+          const SizedBox(height: 12),
           if (step.isBreak)
             Center(
               child: Padding(
@@ -580,55 +652,82 @@ class _RunnerBody extends ConsumerWidget {
           ),
           const SizedBox(height: 10),
           // Live estimate: slides later while paused or in overtime.
-          Text(
-            'Ends at ${TimeOfDay.fromDateTime(now.add(Duration(seconds: routineLeft))).format(context)}',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Flexible(
+                child: Text(
+                  'Ends at ${TimeOfDay.fromDateTime(now.add(Duration(seconds: routineLeft))).format(context)}',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              if (session.steps.length - session.currentIndex - 1 >= 2) ...[
+                const SizedBox(width: 8),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () async {
+                    final ids = await showModalBottomSheet<List<String>>(
+                      context: context,
+                      isScrollControlled: true,
+                      builder: (_) => _RearrangeSheet(
+                        steps: session.steps
+                            .skip(session.currentIndex + 1)
+                            .toList(),
+                      ),
+                    );
+                    if (ids != null) notifier.rearrange(ids);
+                  },
+                  child: const Text('Rearrange'),
+                ),
+              ],
+            ],
           ),
           const Spacer(),
-          // Design's bottom action row: raised | gradient | raised.
+          // Routinery-style controls: pause | done (primary) | skip.
           Row(
             children: [
               Expanded(
                 child: OutlinedButton(
                   style: _rowButton,
-                  onPressed: skip,
-                  child: Text(session.isLastStep ? 'Finish' : 'Skip step'),
+                  onPressed: paused ? notifier.resume : notifier.pause,
+                  child: _PauseLabel(paused: paused),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: session.autoNext
-                    ? FilledButton(
-                        style: _rowButton,
-                        onPressed: paused ? notifier.resume : notifier.pause,
-                        child: _PauseLabel(paused: paused),
-                      )
-                    : FilledButton(
-                        style: _rowButton,
-                        onPressed: notifier.markDone,
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.check_rounded, size: 20),
-                            SizedBox(width: 6),
-                            Text('Done'),
-                          ],
-                        ),
-                      ),
-              ),
-              if (!session.autoNext) ...[
-                const SizedBox(width: 12),
-                Expanded(
-                  child: OutlinedButton(
-                    style: _rowButton,
-                    onPressed: paused ? notifier.resume : notifier.pause,
-                    child: _PauseLabel(paused: paused),
+                child: FilledButton(
+                  style: _rowButton,
+                  onPressed: notifier.markDone,
+                  child: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.check_rounded, size: 20),
+                        SizedBox(width: 6),
+                        Text('Done'),
+                      ],
+                    ),
                   ),
                 ),
-              ],
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: OutlinedButton(
+                  style: _rowButton,
+                  onPressed: skip,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(session.isLastStep ? 'Finish' : 'Skip step'),
+                  ),
+                ),
+              ),
             ],
           ),
         ],
@@ -641,6 +740,120 @@ final _rowButton = ButtonStyle(
   padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 8)),
 );
 
+/// "− 5m +" pill: shortens or lengthens the current step by a minute.
+class _TimeAdjustChip extends StatelessWidget {
+  const _TimeAdjustChip({
+    required this.label,
+    required this.onMinus,
+    required this.onPlus,
+  });
+
+  final String label;
+  final VoidCallback onMinus;
+  final VoidCallback onPlus;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: 'One minute less',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.remove_rounded, size: 18),
+            onPressed: onMinus,
+          ),
+          Text(label, style: TextStyle(color: scheme.onSurfaceVariant)),
+          IconButton(
+            tooltip: 'One minute more',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.add_rounded, size: 18),
+            onPressed: onPlus,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Reorders the rest of this run; pops the new id order, or null.
+class _RearrangeSheet extends StatefulWidget {
+  const _RearrangeSheet({required this.steps});
+
+  final List<RunnerStep> steps;
+
+  @override
+  State<_RearrangeSheet> createState() => _RearrangeSheetState();
+}
+
+class _RearrangeSheetState extends State<_RearrangeSheet> {
+  late final _steps = [...widget.steps];
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.7,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 12, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Rearrange next steps',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  FilledButton(
+                    onPressed: () =>
+                        Navigator.of(context)
+                            .pop([for (final s in _steps) s.stepId]),
+                    child: const Text('Save'),
+                  ),
+                ],
+              ),
+            ),
+            Flexible(
+              child: ReorderableListView.builder(
+                shrinkWrap: true,
+                itemCount: _steps.length,
+                onReorderItem: (oldIndex, newIndex) => setState(() {
+                  _steps.insert(newIndex, _steps.removeAt(oldIndex));
+                }),
+                itemBuilder: (context, index) => ListTile(
+                  key: ValueKey(_steps[index].stepId),
+                  leading: const Icon(Icons.drag_handle),
+                  title: Text(_steps[index].title),
+                  subtitle: Text(_shortDuration(_steps[index].durationSecs)),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// "20m", "45s" or "5m 5s", like Routinery's duration chips.
+String _shortDuration(int secs) {
+  if (secs < 60) return '${secs}s';
+  final m = secs ~/ 60;
+  final s = secs % 60;
+  return s == 0 ? '${m}m' : '${m}m ${s}s';
+}
+
 class _PauseLabel extends StatelessWidget {
   const _PauseLabel({required this.paused});
 
@@ -648,13 +861,20 @@ class _PauseLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(paused ? Icons.play_arrow_rounded : Icons.pause_rounded, size: 20),
-        const SizedBox(width: 4),
-        Text(paused ? 'Resume' : 'Pause'),
-      ],
+    // Three buttons share the row now; shrink the label rather than clip it.
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+            size: 20,
+          ),
+          const SizedBox(width: 4),
+          Text(paused ? 'Resume' : 'Pause'),
+        ],
+      ),
     );
   }
 }
@@ -780,11 +1000,7 @@ class _CompletedViewState extends ConsumerState<_CompletedView> {
         ),
         const SizedBox(height: 28),
         FilledButton(
-          onPressed: () => notifier.start(
-            session.routineId,
-            session.steps,
-            autoNext: session.autoNext,
-          ),
+          onPressed: () => notifier.start(session.routineId, session.steps),
           child: const Text('Run again'),
         ),
         const SizedBox(height: 12),

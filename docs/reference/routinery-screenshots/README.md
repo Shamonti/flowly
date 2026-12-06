@@ -11,4 +11,6 @@ Taken 2026-12-06 from the routine app the owner uses today, kept as a reference 
 | `night-list-bottom.jpg` | Night Ritual, steps 8–17 | Seeded on first launch |
 
 The seeded data lives in `lib/services/owner_routines_seed.dart`. It runs once (`seed.ownerRoutinesV1` flag) and skips a routine whose name already exists.
-| `runner.jpg` | Runner: step timer, ±duration chip, pause/done/skip, "All ends 11:54am", Rearrange | End time is built; ± chip and Rearrange are not |
+| `runner.jpg` | Runner: step timer, ±duration chip, pause/done/skip, "All ends 11:54am", Rearrange | Built: end time, ±1 min chip, Pause/Done/Skip, Rearrange (this run only). Not built: the bottom bar's per-step sound and link, and the collapse (v) button |
+
+Also checked against two screenshots shared in chat on 2026-12-06 (not stored here): a runner in overtime (red `+02:34`, "Notify again") and the task editor (Duration, Routine, Sound during task, Auto-next, Affirmations). Built: per-step Auto-next (default off, so the timer counts up), the red overtime, Notify again (spoken "time's up"), and notes as affirmations. Not built: per-step sound and moving a step to another routine.

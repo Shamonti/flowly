@@ -222,7 +222,6 @@ void main() {
       createdAt: DateTime.utc(2026),
       updatedAt: DateTime.utc(2026),
       isTemplate: false,
-      autoNext: true,
     );
 
     File snapshot() => File('${dir.path}/$kSnapshotRelativePath');
@@ -243,6 +242,7 @@ void main() {
               notes: 'fiction',
               imagePath: 'media/pic.png',
               skipInShort: true,
+              autoNext: true,
             ),
           ),
         schedules: _MemoryScheduleRepository()
@@ -272,16 +272,23 @@ void main() {
 
       expect(count, 1);
       final restored = routines.saved.values.single;
-      expect((restored.name, restored.autoNext), ('Evening', true));
+      expect(restored.name, 'Evening');
       final step = steps.saved.values.single;
       expect(
-        (step.routineId, step.title, step.notes, step.skipInShort),
-        (restored.id, 'Read', 'fiction', true),
+        (
+          step.routineId,
+          step.title,
+          step.notes,
+          step.skipInShort,
+          step.autoNext,
+        ),
+        (restored.id, 'Read', 'fiction', true, true),
       );
-      expect(
-        File('${dir.path}/${step.imagePath}').readAsBytesSync(),
-        [9, 8, 7],
-      );
+      expect(File('${dir.path}/${step.imagePath}').readAsBytesSync(), [
+        9,
+        8,
+        7,
+      ]);
       final schedule = schedules.saved.values.single;
       expect((schedule.routineId, schedule.timeOfDay), (restored.id, '21:00'));
     });
@@ -303,9 +310,8 @@ void main() {
     test('snapshot over the import cap drops media but stays valid', () async {
       Directory('${dir.path}/media').createSync();
       // 2MB raw is ~2.7MB once base64-encoded: over kMaxImportJsonBytes.
-      File(
-        '${dir.path}/media/big.mp3',
-      ).writeAsBytesSync(List.filled(2 * 1024 * 1024, 1));
+      File('${dir.path}/media/big.mp3')
+          .writeAsBytesSync(List.filled(2 * 1024 * 1024, 1));
       await serviceWith(
         routines: _MemoryRoutineRepository()..save(routine('r1', 'Evening')),
         steps: _MemoryStepRepository()
@@ -337,9 +343,8 @@ void main() {
       expect(await serviceWith(routines: routines).restoreSnapshotIfEmpty(), 0);
       expect(routines.saved, isEmpty);
       expect(
-        File(
-          '${dir.path}/backup/flowly-routines.failed.json',
-        ).readAsStringSync(),
+        File('${dir.path}/backup/flowly-routines.failed.json')
+            .readAsStringSync(),
         '{not json',
       );
     });

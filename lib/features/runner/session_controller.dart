@@ -45,7 +45,7 @@ class SessionController extends Notifier<RunnerSession?> {
 
   bool get canUndoSkip => _beforeSkip != null;
 
-  void start(String routineId, List<RunnerStep> steps, {bool autoNext = true}) {
+  void start(String routineId, List<RunnerStep> steps) {
     if (steps.isEmpty) return;
     final nowMs = _clock.now().millisecondsSinceEpoch;
     _set(
@@ -57,7 +57,6 @@ class SessionController extends Notifier<RunnerSession?> {
         stepEndsAtMs: nowMs + steps.first.durationSecs * 1000,
         remainingSecs: steps.first.durationSecs,
         startedAtMs: nowMs,
-        autoNext: autoNext,
       ),
     );
   }
@@ -68,7 +67,8 @@ class SessionController extends Notifier<RunnerSession?> {
     _set(
       session.copyWith(
         phase: RunnerPhase.paused,
-        remainingSecs: session.remainingSecsAt(_clock.now()),
+        // Signed: pausing in overtime keeps the overtime on resume.
+        remainingSecs: session.secsLeftAt(_clock.now()),
       ),
     );
   }
@@ -91,9 +91,7 @@ class SessionController extends Notifier<RunnerSession?> {
     if (session == null || session.phase == RunnerPhase.completed) return;
     final undo = session.isLastStep
         ? null
-        : session.copyWith(
-            remainingSecs: session.remainingSecsAt(_clock.now()),
-          );
+        : session.copyWith(remainingSecs: session.secsLeftAt(_clock.now()));
     _advance(StepStatus.skipped);
     _beforeSkip = undo;
   }
@@ -118,6 +116,47 @@ class SessionController extends Notifier<RunnerSession?> {
           )
         : previous;
     _set(restored);
+  }
+
+  /// Lengthens (positive) or shortens (negative) the current step, e.g. the
+  /// runner's "− 5m +" chip. Shortening stops at zero time left.
+  void adjustTime(int deltaSecs) {
+    final session = state;
+    if (session == null || session.phase == RunnerPhase.completed) return;
+    final left = session.remainingSecsAt(_clock.now());
+    final delta = deltaSecs < -left ? -left : deltaSecs;
+    if (delta == 0) return;
+    final step = session.currentStep;
+    final steps = [...session.steps]
+      ..[session.currentIndex] = step.withDuration(step.durationSecs + delta);
+    _set(
+      session.copyWith(
+        steps: steps,
+        stepEndsAtMs: session.stepEndsAtMs + delta * 1000,
+        remainingSecs: session.remainingSecs + delta,
+      ),
+    );
+  }
+
+  /// Reorders the steps after the current one for this run only. Ignored
+  /// unless [remainingStepIds] is exactly the set of those steps.
+  void rearrange(List<String> remainingStepIds) {
+    final session = state;
+    if (session == null || session.phase == RunnerPhase.completed) return;
+    final head = session.steps.take(session.currentIndex + 1).toList();
+    final tail = {
+      for (final s in session.steps.skip(session.currentIndex + 1)) s.stepId: s,
+    };
+    if (remainingStepIds.length != tail.length ||
+        !remainingStepIds.every(tail.containsKey) ||
+        remainingStepIds.toSet().length != tail.length) {
+      return;
+    }
+    _set(
+      session.copyWith(
+        steps: [...head, for (final id in remainingStepIds) tail[id]!],
+      ),
+    );
   }
 
   void reset() {
@@ -236,17 +275,16 @@ class SessionController extends Notifier<RunnerSession?> {
   /// Fast-forwards a running session past any steps whose wall-clock end
   /// already passed while the app wasn't ticking (killed/backgrounded).
   /// Paused/completed sessions need no reconciliation: their remaining
-  /// time was frozen, not wall-clock anchored. With auto-advance off a
-  /// finished step just waits (overtime) for the user to tick it done.
+  /// time was frozen, not wall-clock anchored. Only steps with Auto-next
+  /// move on by themselves; the first step without it stops the
+  /// fast-forward and waits there in overtime for Done.
   RunnerSession _reconcile(RunnerSession session, DateTime now) {
-    if (session.phase != RunnerPhase.running || !session.autoNext) {
-      return session;
-    }
+    if (session.phase != RunnerPhase.running) return session;
     final nowMs = now.millisecondsSinceEpoch;
     var index = session.currentIndex;
     var endsAt = session.stepEndsAtMs;
     final results = [...session.results];
-    while (nowMs >= endsAt) {
+    while (nowMs >= endsAt && session.steps[index].autoNext) {
       final step = session.steps[index];
       results.add(
         StepResult(

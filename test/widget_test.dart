@@ -255,8 +255,16 @@ void main() {
 
     expect(find.text('Morning'), findsOneWidget);
     expect(find.text('Hydrate'), findsOneWidget);
-    expect(find.widgetWithText(FilledButton, 'Resume'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, 'Resume'), findsOneWidget);
     expect(find.text('Build your first routine'), findsNothing);
+
+    // Ending it lands on the routine list, not a black screen: the
+    // restored runner is the root page, so there is nothing to pop.
+    await tester.tap(find.byTooltip('End session'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'End session'));
+    await tester.pumpAndSettle();
+    expect(find.text('Your routines'), findsOneWidget);
   });
 
   testWidgets('initial reminder routine id is consumed after startup', (
@@ -310,6 +318,52 @@ void main() {
       (await steps.listByRoutine(routines.lastSavedId!)).single.title,
       'Read',
     );
+  });
+
+  testWidgets('edit routine step rows fit a phone width without overflow', (
+    tester,
+  ) async {
+    final routines = _FakeRoutineRepository()
+      ..seed(_routine('morning', 'Morning'));
+    final steps = _FakeStepRepository();
+    await steps.save(
+      const RoutineStep(
+        id: 'long',
+        routineId: 'morning',
+        order: 0,
+        title: 'Shower, then namaj, then lay out clothes for tomorrow',
+        durationSecs: 1205,
+        notes:
+            'Affirmations: I am calm. I have time. One thing at a time, '
+            'and every step counts.',
+        isBreak: true,
+        skipInShort: true,
+        autoNext: true,
+      ),
+    );
+
+    await tester.pumpFlowly(routines: routines, steps: steps);
+    await tester.ensureVisible(find.byTooltip('More for Morning'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More for Morning'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit routine'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('Auto-next'), findsOneWidget);
+    expect(find.text('Auto-advance steps'), findsNothing);
+
+    // Edit and Delete live in one menu, which frees room for the text.
+    const menu =
+        'More for Shower, then namaj, then lay out clothes for '
+        'tomorrow';
+    await tester.tap(find.byTooltip(menu));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit'), findsOneWidget);
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip(menu), findsNothing);
   });
 
   testWidgets('home dashboard shows today progress, stats and start', (

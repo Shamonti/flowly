@@ -11,6 +11,9 @@ class AppTheme {
   /// Periwinkle blue. Calm, not purple.
   static const _seed = Color(0xFF5B7CFA);
 
+  /// Coral red from the Dribbble palette; replaces Material's harsh default error.
+  static const _coral = Color(0xFFF2706B);
+
   /// ADHD-friendly tap floor used across primary actions.
   static const double minTap = 56;
 
@@ -28,6 +31,8 @@ class AppTheme {
     ColorScheme.fromSeed(seedColor: _seed).copyWith(
       primary: _seed,
       onPrimary: Colors.white,
+      error: _coral,
+      onError: Colors.white,
       surface: const Color(0xFFEDF1F7),
       onSurface: const Color(0xFF1C2233),
       onSurfaceVariant: const Color(0xFF7D879C),
@@ -44,6 +49,8 @@ class AppTheme {
     ).copyWith(
       primary: const Color(0xFF8099FF),
       onPrimary: const Color(0xFF0E1530),
+      error: _coral,
+      onError: Colors.white,
       surface: const Color(0xFF1F2536),
       onSurface: const Color(0xFFE6E9F2),
       onSurfaceVariant: const Color(0xFF98A1B6),

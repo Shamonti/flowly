@@ -45,7 +45,7 @@ class RunnerForegroundService {
       builder: (context) => AlertDialog(
         title: const Text('Allow notifications?'),
         content: const Text(
-          'Flowly shows a notification with Pause/Skip controls while a '
+          'Flowly shows a notification with Pause/Done/Skip controls while a '
           'routine timer is running.',
         ),
         actions: [
@@ -111,7 +111,9 @@ class RunnerForegroundService {
           : RunnerNotificationActions.pause,
       text: paused ? 'Resume' : 'Pause',
     ),
+    const NotificationButton(id: RunnerNotificationActions.done, text: 'Done'),
     const NotificationButton(id: RunnerNotificationActions.skip, text: 'Skip'),
-    const NotificationButton(id: RunnerNotificationActions.open, text: 'Open'),
+    // Android shows at most 3 buttons; tapping the notification body opens
+    // the app (onNotificationPressed), so Open isn't needed here.
   ];
 }

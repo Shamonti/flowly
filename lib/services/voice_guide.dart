@@ -8,6 +8,9 @@ import '../features/settings/settings_controller.dart';
 /// leaves the phone.
 abstract class VoiceGuide {
   Future<void> announce(RunnerStep step);
+
+  /// Says that [step]'s time ran out and it is waiting for Done.
+  Future<void> timeUp(RunnerStep step);
   Future<void> stop();
 }
 
@@ -20,6 +23,9 @@ class SilentVoiceGuide implements VoiceGuide {
   Future<void> announce(RunnerStep step) async {}
 
   @override
+  Future<void> timeUp(RunnerStep step) async {}
+
+  @override
   Future<void> stop() async {}
 }
 
@@ -28,9 +34,14 @@ class TtsVoiceGuide implements VoiceGuide {
   static const _channel = MethodChannel('flowly/voice');
 
   @override
-  Future<void> announce(RunnerStep step) async {
+  Future<void> announce(RunnerStep step) => _speak(announcementFor(step));
+
+  @override
+  Future<void> timeUp(RunnerStep step) => _speak(timeUpAnnouncementFor(step));
+
+  Future<void> _speak(String text) async {
     try {
-      await _channel.invokeMethod('speak', {'text': announcementFor(step)});
+      await _channel.invokeMethod('speak', {'text': text});
     } catch (_) {
       // No TTS engine on this device: guidance is optional, keep running.
     }
@@ -54,3 +65,7 @@ String announcementFor(RunnerStep step) {
       : '$secs second${secs == 1 ? '' : 's'}';
   return '${step.isBreak ? 'Break' : step.title}, $length';
 }
+
+/// What gets spoken when [step]'s time runs out, e.g. "Stretch, time's up".
+String timeUpAnnouncementFor(RunnerStep step) =>
+    "${step.isBreak ? 'Break' : step.title}, time's up";

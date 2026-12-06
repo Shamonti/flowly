@@ -28,7 +28,8 @@ class _RunnerTaskHandler extends TaskHandler {
   void onNotificationButtonPressed(String id) {
     if (id == RunnerNotificationActions.pause ||
         id == RunnerNotificationActions.resume ||
-        id == RunnerNotificationActions.skip) {
+        id == RunnerNotificationActions.skip ||
+        id == RunnerNotificationActions.done) {
       // Save before live delivery so a live clear cannot race a late write.
       unawaited(saveRunnerPendingActionThenSend(id));
       return;

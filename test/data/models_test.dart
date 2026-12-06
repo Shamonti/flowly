@@ -62,6 +62,23 @@ void main() {
       isFalse,
     );
 
+    // Auto-next defaults off (count up); records without the key read off.
+    expect(short.autoNext, isFalse);
+    const auto = RoutineStep(
+      id: 'step-3',
+      routineId: 'routine-1',
+      order: 3,
+      title: 'Brush teeth',
+      durationSecs: 120,
+      notes: '',
+      autoNext: true,
+    );
+    expect(RoutineStep.fromJson(auto.toJson()).autoNext, isTrue);
+    expect(
+      RoutineStep.fromJson(auto.toJson()..remove('autoNext')).autoNext,
+      isFalse,
+    );
+
     expect(
       Schedule.fromJson(
         const Schedule(

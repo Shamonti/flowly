@@ -11,6 +11,7 @@ class RunnerStep {
     required this.isBreak,
     this.notes = '',
     this.imagePath,
+    this.autoNext = false,
   });
 
   final String stepId;
@@ -22,6 +23,20 @@ class RunnerStep {
   /// Relative `media/...` path, resolved through `MediaStore`.
   final String? imagePath;
 
+  /// True: moves on by itself when time runs out. False: counts up in
+  /// overtime until the user taps Done.
+  final bool autoNext;
+
+  RunnerStep withDuration(int secs) => RunnerStep(
+    stepId: stepId,
+    title: title,
+    durationSecs: secs,
+    isBreak: isBreak,
+    notes: notes,
+    imagePath: imagePath,
+    autoNext: autoNext,
+  );
+
   Map<String, Object?> toJson() => {
     'stepId': stepId,
     'title': title,
@@ -29,6 +44,7 @@ class RunnerStep {
     'isBreak': isBreak,
     'notes': notes,
     'imagePath': imagePath,
+    'autoNext': autoNext,
   };
 
   factory RunnerStep.fromJson(Map<String, Object?> json) => RunnerStep(
@@ -38,6 +54,7 @@ class RunnerStep {
     isBreak: json['isBreak'] as bool? ?? false,
     notes: json['notes'] as String? ?? '',
     imagePath: json['imagePath'] as String?,
+    autoNext: json['autoNext'] as bool? ?? false,
   );
 }
 
@@ -87,7 +104,6 @@ class RunnerSession {
     required this.stepEndsAtMs,
     required this.remainingSecs,
     required this.startedAtMs,
-    this.autoNext = true,
     this.results = const [],
   });
 
@@ -97,45 +113,59 @@ class RunnerSession {
   final RunnerPhase phase;
   final int stepEndsAtMs;
 
-  /// Remaining seconds in the current step. Authoritative only when
-  /// [phase] is paused or completed; while running, use [remainingSecsAt].
+  /// Signed seconds left in the current step, frozen at pause: negative
+  /// means the step was paused in overtime, so resuming keeps counting up.
+  /// Authoritative only when [phase] is paused or completed; while running,
+  /// use [secsLeftAt].
   final int remainingSecs;
   final int startedAtMs;
-
-  /// False: a finished step waits for the user to tick it done.
-  final bool autoNext;
   final List<StepResult> results;
 
   RunnerStep get currentStep => steps[currentIndex];
   bool get isLastStep => currentIndex == steps.length - 1;
 
-  /// Seconds left in the current step as of [now]. Always derived from the
-  /// absolute [stepEndsAtMs], so it is correct even if ticks were missed.
-  int remainingSecsAt(DateTime now) {
+  /// Signed seconds left as of [now] (negative = overtime). Always derived
+  /// from the absolute [stepEndsAtMs] while running, so missed ticks don't
+  /// matter.
+  int secsLeftAt(DateTime now) {
     if (phase != RunnerPhase.running) return remainingSecs;
     final msLeft = stepEndsAtMs - now.millisecondsSinceEpoch;
-    return msLeft > 0 ? (msLeft / 1000).ceil() : 0;
+    return msLeft > 0 ? (msLeft / 1000).ceil() : -(-msLeft ~/ 1000);
   }
 
-  /// Seconds past the step's end while waiting for a manual tick
-  /// (only when [autoNext] is false).
-  int overtimeSecsAt(DateTime now) {
-    if (autoNext || phase != RunnerPhase.running) return 0;
-    final msOver = now.millisecondsSinceEpoch - stepEndsAtMs;
-    return msOver > 0 ? msOver ~/ 1000 : 0;
+  /// Seconds left in the current step as of [now], never below zero.
+  int remainingSecsAt(DateTime now) {
+    final left = secsLeftAt(now);
+    return left > 0 ? left : 0;
   }
+
+  /// Seconds past the step's end while it waits for Done (steps without
+  /// Auto-next only). Keeps its value while paused.
+  int overtimeSecsAt(DateTime now) {
+    if (currentStep.autoNext || phase == RunnerPhase.completed) return 0;
+    final left = secsLeftAt(now);
+    return left < 0 ? -left : 0;
+  }
+
+  /// The current step's time ran out and it is waiting for Done.
+  bool isTimeUpAt(DateTime now) =>
+      phase != RunnerPhase.completed &&
+      !currentStep.autoNext &&
+      remainingSecsAt(now) == 0;
 
   /// Seconds spent on the current step so far, overtime included.
   int stepElapsedSecsAt(DateTime now) {
     final duration = currentStep.durationSecs;
     if (phase != RunnerPhase.running) {
-      return (duration - remainingSecs).clamp(0, duration);
+      final spent = duration - remainingSecs;
+      return spent > 0 ? spent : 0;
     }
     final ms = duration * 1000 - (stepEndsAtMs - now.millisecondsSinceEpoch);
     return ms > 0 ? (ms / 1000).round() : 0;
   }
 
   RunnerSession copyWith({
+    List<RunnerStep>? steps,
     int? currentIndex,
     RunnerPhase? phase,
     int? stepEndsAtMs,
@@ -144,13 +174,12 @@ class RunnerSession {
     List<StepResult>? results,
   }) => RunnerSession(
     routineId: routineId,
-    steps: steps,
+    steps: steps ?? this.steps,
     currentIndex: currentIndex ?? this.currentIndex,
     phase: phase ?? this.phase,
     stepEndsAtMs: stepEndsAtMs ?? this.stepEndsAtMs,
     remainingSecs: remainingSecs ?? this.remainingSecs,
     startedAtMs: startedAtMs ?? this.startedAtMs,
-    autoNext: autoNext,
     results: results ?? this.results,
   );
 
@@ -162,7 +191,6 @@ class RunnerSession {
     'stepEndsAtMs': stepEndsAtMs,
     'remainingSecs': remainingSecs,
     'startedAtMs': startedAtMs,
-    'autoNext': autoNext,
     'results': results.map((r) => r.toJson()).toList(),
   };
 
@@ -177,7 +205,7 @@ class RunnerSession {
     remainingSecs: json['remainingSecs']! as int,
     startedAtMs:
         json['startedAtMs'] as int? ?? DateTime.now().millisecondsSinceEpoch,
-    autoNext: json['autoNext'] as bool? ?? true,
+    // An old session-level 'autoNext' key is ignored; it is per step now.
     results: ((json['results'] as List?) ?? const [])
         .map((e) => StepResult.fromJson((e as Map).cast<String, Object?>()))
         .toList(),

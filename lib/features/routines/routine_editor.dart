@@ -23,7 +23,6 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
   // disk until delete-all; sweep media/ for unreferenced files if it matters.
   final _orphanImages = <String>{};
   var _loading = true;
-  late bool _autoNext;
 
   @override
   void initState() {
@@ -32,7 +31,6 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
     _nameController = TextEditingController(text: routine?.name ?? '');
     _color = routine?.color ?? _colors.first.value;
     _icon = routine?.icon ?? _icons.first.value;
-    _autoNext = routine?.autoNext ?? true;
     _loadSteps();
   }
 
@@ -70,7 +68,7 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
             : Form(
                 key: _formKey,
                 child: ListView(
-                  padding: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.all(20),
                   children: [
                     TextFormField(
                       controller: _nameController,
@@ -80,7 +78,7 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
                           ? 'Name required'
                           : null,
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 16),
                     DropdownButtonFormField<String>(
                       initialValue: _color,
                       decoration: const InputDecoration(labelText: 'Color'),
@@ -95,7 +93,7 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
                       onChanged: (value) =>
                           setState(() => _color = value ?? _color),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 16),
                     DropdownButtonFormField<String>(
                       initialValue: _icon,
                       decoration: const InputDecoration(labelText: 'Icon'),
@@ -109,19 +107,6 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
                           .toList(),
                       onChanged: (value) =>
                           setState(() => _icon = value ?? _icon),
-                    ),
-                    const SizedBox(height: 12),
-                    Card(
-                      child: SwitchListTile(
-                        title: const Text('Auto-advance steps'),
-                        subtitle: Text(
-                          _autoNext
-                              ? 'Next step starts when the timer ends.'
-                              : 'Each step waits for you to tap Done.',
-                        ),
-                        value: _autoNext,
-                        onChanged: (value) => setState(() => _autoNext = value),
-                      ),
                     ),
                     const SizedBox(height: 24),
                     Row(
@@ -271,7 +256,6 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
       isTemplate: existing?.isTemplate ?? false,
-      autoNext: _autoNext,
     );
     final routineRepository = ref.read(routineRepositoryProvider);
     final stepRepository = ref.read(stepRepositoryProvider);
@@ -294,6 +278,7 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
           imagePath: step.imagePath,
           isBreak: step.isBreak,
           skipInShort: step.skipInShort,
+          autoNext: step.autoNext,
         ),
       );
     }
@@ -344,26 +329,36 @@ class _StepTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: ListTile(
-        leading: const Icon(Icons.drag_handle),
-        title: Text(step.title),
-        subtitle: Text(
-          '${formatDurationInput(step.durationSecs)}${step.isBreak ? ' • Break' : ''}${step.skipInShort ? ' • Short: skipped' : ''}${step.notes.isEmpty ? '' : ' • ${step.notes}'}',
-        ),
-        trailing: Wrap(
-          children: [
-            IconButton(
-              tooltip: 'Edit ${step.title}',
-              icon: const Icon(Icons.edit_outlined),
-              onPressed: onEdit,
-            ),
-            IconButton(
-              tooltip: 'Delete ${step.title}',
-              icon: const Icon(Icons.remove_circle_outline),
-              onPressed: onDelete,
-            ),
-          ],
+    final tags = [
+      formatDurationInput(step.durationSecs),
+      if (step.isBreak) 'Break',
+      if (step.skipInShort) 'Short: skipped',
+      if (step.autoNext) 'Auto-next',
+    ].join(' • ');
+    final hasNotes = step.notes.isNotEmpty;
+    // The theme's cards have no margin; space them here so rows don't touch.
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Card(
+        child: ListTile(
+          contentPadding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+          leading: const Icon(Icons.drag_handle),
+          title: Text(step.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+          subtitle: Text(
+            hasNotes ? '$tags\n${step.notes}' : tags,
+            maxLines: hasNotes ? 3 : 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          isThreeLine: hasNotes,
+          onTap: onEdit,
+          trailing: PopupMenuButton<String>(
+            tooltip: 'More for ${step.title}',
+            onSelected: (value) => value == 'edit' ? onEdit() : onDelete(),
+            itemBuilder: (context) => const [
+              PopupMenuItem(value: 'edit', child: Text('Edit')),
+              PopupMenuItem(value: 'delete', child: Text('Delete')),
+            ],
+          ),
         ),
       ),
     );
@@ -389,6 +384,7 @@ class _StepDialogState extends State<_StepDialog> {
   late final TextEditingController _notesController;
   late bool _isBreak;
   late bool _skipInShort;
+  late bool _autoNext;
   String? _imagePath;
 
   @override
@@ -401,6 +397,7 @@ class _StepDialogState extends State<_StepDialog> {
     );
     _isBreak = step?.isBreak ?? false;
     _skipInShort = step?.skipInShort ?? false;
+    _autoNext = step?.autoNext ?? false;
     _imagePath = step?.imagePath;
     _notesController = TextEditingController(text: step?.notes ?? '');
   }
@@ -507,6 +504,16 @@ class _StepDialogState extends State<_StepDialog> {
               value: _skipInShort,
               onChanged: (value) => setState(() => _skipInShort = value),
             ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Auto-next'),
+              subtitle: const Text(
+                'Start the next step when time runs out. Off: the timer '
+                'counts up until you tap Done.',
+              ),
+              value: _autoNext,
+              onChanged: (value) => setState(() => _autoNext = value),
+            ),
             if (widget.store != null) _imageRow(widget.store!),
           ],
         ),
@@ -528,6 +535,7 @@ class _StepDialogState extends State<_StepDialog> {
                 isNew: widget.step?.isNew ?? true,
                 isBreak: _isBreak,
                 skipInShort: _skipInShort,
+                autoNext: _autoNext,
                 imagePath: _imagePath,
                 audioPath: widget.step?.audioPath,
               ),
@@ -553,30 +561,33 @@ class _ScheduleTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: ListTile(
-        leading: Icon(
-          schedule.active
-              ? Icons.notifications_active
-              : Icons.notifications_off,
-        ),
-        title: Text(schedule.timeOfDay),
-        subtitle: Text(
-          '${_patternLabel(schedule.repeatPattern)}${schedule.active ? '' : ' • off'}',
-        ),
-        trailing: Wrap(
-          children: [
-            IconButton(
-              tooltip: 'Edit reminder',
-              icon: const Icon(Icons.edit_outlined),
-              onPressed: onEdit,
-            ),
-            IconButton(
-              tooltip: 'Delete reminder',
-              icon: const Icon(Icons.remove_circle_outline),
-              onPressed: onDelete,
-            ),
-          ],
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Card(
+        child: ListTile(
+          leading: Icon(
+            schedule.active
+                ? Icons.notifications_active
+                : Icons.notifications_off,
+          ),
+          title: Text(schedule.timeOfDay),
+          subtitle: Text(
+            '${_patternLabel(schedule.repeatPattern)}${schedule.active ? '' : ' • off'}',
+          ),
+          trailing: Wrap(
+            children: [
+              IconButton(
+                tooltip: 'Edit reminder',
+                icon: const Icon(Icons.edit_outlined),
+                onPressed: onEdit,
+              ),
+              IconButton(
+                tooltip: 'Delete reminder',
+                icon: const Icon(Icons.remove_circle_outline),
+                onPressed: onDelete,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -678,6 +689,7 @@ class _StepDraft {
     required this.isNew,
     this.isBreak = false,
     this.skipInShort = false,
+    this.autoNext = false,
     this.imagePath,
     this.audioPath,
   });
@@ -690,6 +702,7 @@ class _StepDraft {
     isNew: false,
     isBreak: step.isBreak,
     skipInShort: step.skipInShort,
+    autoNext: step.autoNext,
     imagePath: step.imagePath,
     audioPath: step.audioPath,
   );
@@ -701,6 +714,7 @@ class _StepDraft {
   final bool isNew;
   final bool isBreak;
   final bool skipInShort;
+  final bool autoNext;
   final String? imagePath;
   final String? audioPath;
 }

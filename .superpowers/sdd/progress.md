@@ -151,3 +151,20 @@ Checked on emulator-5554 (API 37, LocalTransport):
 - The first device run caught a real bug: the restore ran before Workmanager init, so commitImport threw and rolled back silently. Fixed by reordering `main()` and logging the error type.
 
 Not checked: the real Google transport (GMS) on a physical phone, the Android ≤11 path (`fullBackupContent`), and media in a device restore (unit test only).
+
+## Per-step Auto-next, overtime, and Routinery runner parity, 2026-12-06
+
+- **What:** Auto-next moved from the routine (`Routine` Hive field 7, now ignored) to each step (`RoutineStep` Hive field 10, backup key `autoNext`, default `false`). By default a step counts up in red overtime until Done; reconcile fast-forwards only through Auto-next steps. Pausing in overtime keeps the overtime (signed `remainingSecs`).
+- **Also built:** a time's-up voice alert plus "· time's up" in the notification text, a "Notify again" chip, Done in the notification (Pause/Resume | Done | Skip; Open dropped, since Android allows 3 buttons), a "− 5m +" chip (`adjustTime`), Rearrange of the remaining steps for this run (`rearrange`), and Pause | Done | Skip controls always shown.
+- **Editor (user-reported cramped):** step/reminder cards spaced 10 dp, one "More for <title>" menu instead of two icons, notes on their own line, tap a row to edit; Auto-next switch in the step dialog; routine-level switch removed.
+- **Bugs found on device and fixed:** (1) a notification Done/Skip applied twice when the run was started from a card, because two RunnerScreens were alive (pushed + startup swap); now only the newest one handles notification actions, alerts and audio. (2) End session on a runner restored at startup popped the root route → black screen; now it only pops when it can.
+- **Tests:** +14 (models, Hive reopen, import validator, backup round trip, task handler Done, time's-up text, controller overtime/pause/restore/adjust/rearrange, runner overtime/chip/rearrange, editor at 360 dp, end restored session). `flutter analyze` clean, `flutter test` 93/93.
+
+Checked on emulator-5554 (debug build):
+- The editor rows are spaced and readable; the step dialog shows Auto-next off.
+- Runner: tapping − five times then waiting gives red `+00:10`, "Time's up", and Notify again; the notification text reads "Have warm water · time's up" with Pause/Done/Skip.
+- Done from the notification advances exactly one step after the fix (it was two before).
+- Kill + relaunch restores a step that is waiting in overtime without skipping it.
+- End session on a restored run lands on home.
+
+Not checked: whether the spoken alert is audible (emulator audio), Rearrange and ± on a device (widget tests only), Done from the notification while the app is killed, and a release build. Seen once: an ANR "executing service ForegroundService, waited 20781ms" while the emulator was CPU-starved; the service start path is unchanged, so this is likely a debug/emulator slow start, but that is unconfirmed. Recheck on a release build and a physical phone. Formatting also re-wrapped ~15 existing lines in `routine_list_screen.dart` (whitespace only).

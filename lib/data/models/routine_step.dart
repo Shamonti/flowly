@@ -12,6 +12,7 @@ class RoutineStep {
     this.imagePath,
     this.isBreak = false,
     this.skipInShort = false,
+    this.autoNext = false,
   });
 
   final String id;
@@ -27,6 +28,10 @@ class RoutineStep {
   /// Left out when the routine runs as its short (busy-day) version.
   final bool skipInShort;
 
+  /// True: the next step starts when time runs out. False (default): the
+  /// timer counts up in overtime until the user taps Done.
+  final bool autoNext;
+
   Map<String, Object?> toJson() => {
     'id': id,
     'routineId': routineId,
@@ -38,6 +43,7 @@ class RoutineStep {
     'imagePath': imagePath,
     'isBreak': isBreak,
     'skipInShort': skipInShort,
+    'autoNext': autoNext,
   };
 
   factory RoutineStep.fromJson(Map<String, Object?> json) => RoutineStep(
@@ -51,6 +57,7 @@ class RoutineStep {
     imagePath: json['imagePath'] as String?,
     isBreak: json['isBreak'] as bool? ?? false,
     skipInShort: json['skipInShort'] as bool? ?? false,
+    autoNext: json['autoNext'] as bool? ?? false,
   );
 }
 
@@ -77,13 +84,14 @@ class RoutineStepAdapter extends TypeAdapter<RoutineStep> {
       imagePath: fields[7] as String?,
       isBreak: fields[8] as bool? ?? false,
       skipInShort: fields[9] as bool? ?? false,
+      autoNext: fields[10] as bool? ?? false,
     );
   }
 
   @override
   void write(BinaryWriter writer, RoutineStep obj) {
     writer
-      ..writeByte(10)
+      ..writeByte(11)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -103,6 +111,8 @@ class RoutineStepAdapter extends TypeAdapter<RoutineStep> {
       ..writeByte(8)
       ..write(obj.isBreak)
       ..writeByte(9)
-      ..write(obj.skipInShort);
+      ..write(obj.skipInShort)
+      ..writeByte(10)
+      ..write(obj.autoNext);
   }
 }

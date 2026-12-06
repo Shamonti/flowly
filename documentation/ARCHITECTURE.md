@@ -38,7 +38,7 @@ The look follows a soft, raised "calm dashboard" style: a cool gray canvas, floa
 - `lib/core/widgets/soft_widgets.dart` holds the two shared pieces: `ProgressRing` (a rounded-cap circular progress with a centered child) and `StatTile` (tinted icon chip, bold value, muted label).
 - **Home** (`RoutineListScreen`): greeting header with a Settings button, a Today card (routines finished today out of all routines, with a ring), stat tiles (Focus total, Streak, Runs done), an All/To do/Done filter (no search or sort), routine cards (tap to edit, a play button to start, a menu for short version, edit and delete), and a floating bottom bar: Home, History, a raised create button, Today, and Settings.
 - **Today** (`TodayScreen`, in `routine_list_screen.dart`): active schedules that fire today (`scheduleFiresOn` in `schedule_calculator.dart`), sorted by time, each with its start–end window (start + step total), a done tick or "Starts in / Now / Missed", and a play button. Routines with no reminder today are listed under "Anytime". It reads `activeSchedulesProvider`, which the editor and delete flows invalidate.
-- **Runner** (`RunnerScreen`): a large ring for the current step's countdown, the step title, a "Next up" line, stat tiles (step, routine time left, elapsed time), and Skip and Pause/Resume pill buttons.
+- **Runner** (`RunnerScreen`): a large ring for the current step's countdown, a "− 5m +" chip (or "Notify again" in overtime), the step title, a "Next up" line, stat tiles (step, routine time left, elapsed time), "Ends at" with a Rearrange button, and Pause/Resume | Done | Skip pill buttons.
 - **History** (`HistoryScreen`): the same stat tiles above a card per completed run.
 
 Home reads `historyEntriesProvider` for its Today card and stats. The provider is refreshed when a runner opened from home or from a reminder closes, and after import or delete-all.
@@ -60,8 +60,8 @@ sequenceDiagram
     RunnerScreen->>ForegroundService: start/update notification
     RunnerScreen->>SessionController: tick each second
     SessionController->>SessionController: reconcile wall-clock stepEndsAt
-    User->>RunnerScreen: Pause, Resume, or Next
-    RunnerScreen->>SessionController: pause/resume/skip
+    User->>RunnerScreen: Pause, Resume, Done, Skip, ±1 min, Rearrange
+    RunnerScreen->>SessionController: pause/resume/markDone/skip/adjustTime/rearrange
     SessionController->>SessionRepo: save active state
     SessionController->>HistoryRepo: save completion
     SessionController->>SessionRepo: clear active session
@@ -69,6 +69,14 @@ sequenceDiagram
 ```
 
 Timer state uses `stepEndsAt` epoch milliseconds. The app does not rely on counting ticks, so missed ticks after backgrounding, screen-off, or process restore reconcile against wall-clock time.
+
+**Auto-next and overtime (per step).** Each step has an `autoNext` flag (`RoutineStep` Hive field 10, backup key `autoNext`; defaults to `false`). Off, which is the default and matches Routinery, means that when a step's time runs out the timer keeps counting up in red (`+02:34`, "Time's up") until the user taps Done. On means the next step starts by itself. The routine-level "Auto-advance steps" switch (`Routine` Hive field 7) was removed. Old records and backups that still carry it read fine and it is ignored, so every existing step now counts up. `RunnerStep` copies the flag into the session. Wall-clock reconcile (ticks and kill/restore) fast-forwards only through steps with Auto-next and stops at the first one without it, which then waits in overtime. Pausing stores a signed `remainingSecs` (negative = overtime), so resume keeps counting from the same overtime and the recorded `secs` include it.
+
+**Time's-up alert.** The runner's 1 s ticker fires once per step (keyed by run start, step index and duration) when the step reaches zero. It speaks "<step>, time's up" through `VoiceGuide.timeUp` (silent when the voice is muted) and changes the timer notification text to "<step> · time's up". The "Notify again" chip repeats the alert. The alert lives in the UI isolate: if the app process is dead, nothing is spoken until it reopens.
+
+**In-run edits.** `adjustTime(±60)` changes the current step's duration and end time by the same amount, so the ring, "Ends at" and the recorded time stay consistent; shortening stops at zero time left. `rearrange(ids)` reorders only the steps after the current one, for this run only. Both are saved with the session, so they survive restore.
+
+**Timer notification.** Buttons: Pause/Resume, Done, Skip. Android shows at most three, and tapping the notification body opens the app. All of them go through `saveRunnerPendingActionThenSend`, so a tap while the app process is dead is applied when it reattaches.
 
 **Short version (busy days).** Each step has a `skipInShort` flag (`RoutineStep` Hive field 9; defaults to `false`). "Start short version…" in the routine card's menu (shown when the routine has two or more steps) opens a bottom sheet with a checkbox for each step. Steps without the flag start ticked, and the footer shows the run's length and end time. Start passes the ticked ids as `onlyStepIds` to `RunnerScreen`, which keeps only those steps before `start()`. The selection is for that run only and is never saved. The session stores the steps it actually runs, so restore and history need no extra state. Reminders always start the full routine.
 
@@ -99,7 +107,7 @@ Reminder notifications open the runner in confirmation mode. They do not auto-st
 ## Import and Export Flow
 
 - `BackupService.buildExportMap()` reads routines, steps, schedules, and supported media under app documents.
-- `validateImport()` checks schema, sizes, field types, media extensions, base64 data, and unsafe paths before write. Step `skipInShort` is optional (older backups lack it); a non-bool value is rejected.
+- `validateImport()` checks schema, sizes, field types, media extensions, base64 data, and unsafe paths before write. Step `skipInShort` and `autoNext` are optional (older backups lack them); a non-bool value is rejected. A routine-level `autoNext` key from older backups is ignored.
 - `BackupService.commitImport()` creates fresh IDs and writes new records. Existing records are not overwritten.
 - On failure, `commitImport()` rolls back records and media created during that import attempt.
 

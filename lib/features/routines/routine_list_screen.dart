@@ -152,9 +152,8 @@ class _RoutineListScreenState extends ConsumerState<RoutineListScreen> {
       bottomNavigationBar: _HomeNavBar(
         onCreate: () => _openEditor(context, ref),
         onHistory: () => _openHistory(context),
-        onToday: () => Navigator.of(context).push(
-          MaterialPageRoute<void>(builder: (_) => const TodayScreen()),
-        ),
+        onToday: () => Navigator.of(context)
+            .push(MaterialPageRoute<void>(builder: (_) => const TodayScreen())),
         onSettings: () => _openSettings(context),
       ),
     );
@@ -163,9 +162,9 @@ class _RoutineListScreenState extends ConsumerState<RoutineListScreen> {
 
 const _green = Color(0xFF22B07D);
 
-void _openHistory(BuildContext context) => Navigator.of(
-  context,
-).push(MaterialPageRoute<void>(builder: (_) => const HistoryScreen()));
+void _openHistory(BuildContext context) =>
+    Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const HistoryScreen()));
 
 void _openSettings(BuildContext context) =>
     Navigator.of(context)
@@ -863,14 +862,14 @@ class TodayScreen extends ConsumerWidget {
                 );
               },
             ),
-          (AsyncError(:final error), _) || (_, AsyncError(:final error)) =>
-            _LoadErrorView(
-              message: 'Could not load today.',
-              detail: '$error',
-              onRetry: () => ref
-                ..invalidate(routinesProvider)
-                ..invalidate(activeSchedulesProvider),
-            ),
+          (AsyncError(:final error), _) ||
+          (_, AsyncError(:final error)) => _LoadErrorView(
+            message: 'Could not load today.',
+            detail: '$error',
+            onRetry: () => ref
+              ..invalidate(routinesProvider)
+              ..invalidate(activeSchedulesProvider),
+          ),
           _ => const Center(child: CircularProgressIndicator()),
         },
       ),
@@ -1599,7 +1598,8 @@ class _ShortVersionSheetState extends State<_ShortVersionSheet> {
                     secondary: Text(formatDurationInput(s.durationSecs)),
                     controlAffinity: ListTileControlAffinity.leading,
                     onChanged: (v) => setState(
-                      () => v == true ? _picked.add(s.id) : _picked.remove(s.id),
+                      () =>
+                          v == true ? _picked.add(s.id) : _picked.remove(s.id),
                     ),
                   ),
               ],
@@ -1650,7 +1650,6 @@ Future<void> _startRunner(
       builder: (_) => RunnerScreen(
         routineId: routine.id,
         routineName: routine.name,
-        autoNext: routine.autoNext,
         onlyStepIds: onlyStepIds,
       ),
     ),

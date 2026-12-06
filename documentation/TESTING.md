@@ -27,8 +27,8 @@ flutter test integration_test -d <device-id>
 
 ## Coverage by Test Type
 
-- **Unit tests:** Models, Hive repositories, import validation, backup rollback, history stats (including routines finished today), schedule calculator (including `scheduleFiresOn`), owner routines seed (steps, totals, schedules, run-once, name skip), runner task handler, and session controller timing.
-- **Widget tests:** Home dashboard (Today progress, stat tiles, disabled Start without steps, no search or sort), routine list, create flow, delete confirmation through the card menu, short-version picker, Today tab, history screen, restored session startup, reminder startup, and runner screen controls.
+- **Unit tests:** Models, Hive repositories, import validation, backup rollback, history stats (including routines finished today), schedule calculator (including `scheduleFiresOn`), owner routines seed (steps, totals, schedules, run-once, name skip), runner task handler (including the durable Done action), time's-up voice text, and session controller timing (per-step Auto-next, overtime, pause in overtime, restore that stops at a waiting step, ±1 min, rearrange).
+- **Widget tests:** Home dashboard (Today progress, stat tiles, disabled Start without steps, no search or sort), routine list, create flow, delete confirmation through the card menu, short-version picker, Today tab, history screen, restored session startup, reminder startup, Edit routine step rows at 360 dp (no overflow, Edit/Delete menu), and runner screen controls (Pause | Done | Skip, red overtime with Notify again, the ±1 min chip, Rearrange).
 - **Integration tests:** Create a routine, add two short steps, complete a run through the session controller, verify history, export, clear local data, import, and verify restoration.
 
 ## Running on the Emulator
@@ -45,10 +45,14 @@ flutter run -d emulator-5554
 
 Run these on a physical Android device before release:
 
-- **Screen off timer:** Start a two-step routine, turn the screen off for longer than the first step, turn the screen on, and confirm the runner advances by wall-clock time.
+- **Screen off timer:** Start a two-step routine whose first step has Auto-next on, turn the screen off for longer than the first step, turn the screen on, and confirm the runner advances by wall-clock time.
+- **Overtime (default):** Run a step with Auto-next off past zero with the screen off. Confirm you hear "<step>, time's up", the notification reads "time's up", and on screen-on the timer shows a red `+mm:ss` that keeps counting. Notify again repeats the voice. Pause for 30 s, resume, and confirm the overtime continues from the same value.
+- **Done from the notification:** In overtime, swipe the app away, tap Done in the notification, reopen, and confirm the next step is running.
+- **In-run edits:** Tap − and + on the time chip and watch "Ends at" move by a minute. Use Rearrange to move the last step up and confirm "Next up" changes.
 - **Kill restore:** Start a routine, kill the app process, reopen from launcher or notification, and confirm the active runner restores or completes correctly.
 - **Reboot reminder:** Add an active reminder, reboot the device, and confirm reminder scheduling is restored.
-- **Foreground controls:** Use notification Pause, Resume, and Skip while the app is backgrounded.
+- **Foreground controls:** Use notification Pause, Resume, Done, and Skip while the app is backgrounded.
+- **Edit routine layout:** Open Morning Routine in the editor at the default and the largest system font size. Step cards are spaced, titles and notes wrap or ellipsize without clipping, and each row's menu offers Edit and Delete.
 - **Delete all:** Create routines, history, reminder, and imported media, then run delete-all and confirm local data is gone.
 - **Import validation:** Try invalid JSON, a file larger than 2MB, unsupported schema, path traversal, and valid backup import.
 - **Short version and end time:** Flag two steps "Skip on busy days", open the card's menu, and pick "Start short version…". Confirm those two start unticked. Untick one more, Start, and confirm the step count matches the ticks and "Ends at" matches now + time left. Export, import, and confirm the flags survive.

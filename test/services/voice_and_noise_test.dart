@@ -18,6 +18,8 @@ void main() {
     expect(announcementFor(step(90)), 'Stretch, 1 minutes 30 seconds');
     expect(announcementFor(step(1)), 'Stretch, 1 second');
     expect(announcementFor(step(45, isBreak: true)), 'Break, 45 seconds');
+    expect(timeUpAnnouncementFor(step(300)), "Stretch, time's up");
+    expect(timeUpAnnouncementFor(step(45, isBreak: true)), "Break, time's up");
   });
 
   test('brownNoiseWav writes a valid mono 16-bit PCM WAV', () {

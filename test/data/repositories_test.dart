@@ -113,7 +113,7 @@ void main() {
     expect(steps.map((step) => step.id), ['step-1', 'step-2']);
   });
 
-  test('step skipInShort survives a Hive reopen', () async {
+  test('step skipInShort and autoNext survive a Hive reopen', () async {
     await HiveStepRepository(boxes.steps).save(
       const RoutineStep(
         id: 'step-1',
@@ -123,6 +123,7 @@ void main() {
         durationSecs: 360,
         notes: '',
         skipInShort: true,
+        autoNext: true,
       ),
     );
     // Reopen so the value really goes through the adapter, not the cache.
@@ -131,6 +132,7 @@ void main() {
 
     final step = await HiveStepRepository(boxes.steps).get('step-1');
     expect(step!.skipInShort, isTrue);
+    expect(step.autoNext, isTrue);
   });
 
   test(

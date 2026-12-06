@@ -6,9 +6,10 @@ class RunnerNotificationActions {
   static const pause = 'flowly.runner.pause';
   static const resume = 'flowly.runner.resume';
   static const skip = 'flowly.runner.skip';
+  static const done = 'flowly.runner.done';
   static const open = 'flowly.runner.open';
 
-  /// Storage key for a pause/resume/skip action pressed while the main
+  /// Storage key for a pause/resume/skip/done action pressed while the main
   /// isolate was dead (so [FlutterForegroundTask.sendDataToMain] had no
   /// live port to deliver to). Backed by `flutter_foreground_task`'s own
   /// `saveData`/`getData`, which use native SharedPreferences and so are

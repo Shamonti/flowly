@@ -32,4 +32,21 @@ void main() {
       'send:${RunnerNotificationActions.skip}',
     ]);
   });
+
+  test('Done is persisted durably like pause/skip', () async {
+    final events = <String>[];
+    await saveRunnerPendingActionThenSend(
+      RunnerNotificationActions.done,
+      saveData: ({required key, required value}) async {
+        events.add('save:$key=$value');
+        return true;
+      },
+      sendDataToMain: (data) => events.add('send:$data'),
+    );
+    expect(events, [
+      'save:${RunnerNotificationActions.pendingActionKey}='
+          '${RunnerNotificationActions.done}',
+      'send:${RunnerNotificationActions.done}',
+    ]);
+  });
 }

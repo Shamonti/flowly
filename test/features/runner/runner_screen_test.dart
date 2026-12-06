@@ -1,3 +1,4 @@
+import 'package:flowly/core/clock.dart';
 import 'package:flowly/core/theme/app_theme.dart';
 import 'package:flowly/data/models/history_entry.dart';
 import 'package:flowly/data/models/routine_step.dart';
@@ -13,6 +14,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/memory_settings_repository.dart';
+
+class _TestClock implements Clock {
+  _TestClock(this.current);
+  DateTime current;
+
+  @override
+  DateTime now() => current;
+}
 
 class _FakeStepRepository implements StepRepository {
   _FakeStepRepository(this._steps);
@@ -89,15 +98,16 @@ void main() {
 
   Future<void> pumpRunner(
     WidgetTester tester, {
-    bool autoNext = true,
     Set<String>? onlyStepIds,
     Map<String, bool> flags = const {},
     List<RoutineStep>? stepsOverride,
+    Clock? clock,
   }) async {
     history = _MemoryHistoryRepository();
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          if (clock != null) clockProvider.overrideWithValue(clock),
           stepRepositoryProvider.overrideWithValue(
             _FakeStepRepository(stepsOverride ?? steps),
           ),
@@ -114,7 +124,6 @@ void main() {
           home: RunnerScreen(
             routineId: 'routine-1',
             routineName: 'Morning',
-            autoNext: autoNext,
             onlyStepIds: onlyStepIds,
           ),
         ),
@@ -125,16 +134,19 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('shows Pause and Skip step at least 56dp tall', (tester) async {
+  testWidgets('shows Pause, Done and Skip step at least 56dp tall', (
+    tester,
+  ) async {
     await pumpRunner(tester);
 
     expect(find.text('Hydrate'), findsOneWidget);
-    expect(find.widgetWithText(FilledButton, 'Pause'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, 'Pause'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Done'), findsOneWidget);
     expect(find.widgetWithText(OutlinedButton, 'Skip step'), findsOneWidget);
     expect(find.text('Next up: Stretch'), findsOneWidget);
 
     final pauseSize = tester.getSize(
-      find.widgetWithText(FilledButton, 'Pause'),
+      find.widgetWithText(OutlinedButton, 'Pause'),
     );
     final skipSize = tester.getSize(
       find.widgetWithText(OutlinedButton, 'Skip step'),
@@ -211,16 +223,72 @@ void main() {
     expect(find.text('Hydrate'), findsOneWidget);
   });
 
-  testWidgets('auto-advance off shows a Done button that advances', (
-    tester,
-  ) async {
-    await pumpRunner(tester, autoNext: false);
-    expect(find.widgetWithText(FilledButton, 'Done'), findsOneWidget);
-    expect(find.widgetWithText(OutlinedButton, 'Pause'), findsOneWidget);
-
+  testWidgets('Done advances to the next step', (tester) async {
+    await pumpRunner(tester);
     await tester.tap(find.widgetWithText(FilledButton, 'Done'));
     await tester.pump();
     expect(find.text('Stretch'), findsOneWidget);
+  });
+
+  testWidgets('a step counts up in red after time runs out', (tester) async {
+    final clock = _TestClock(DateTime(2026, 1, 1, 9));
+    await pumpRunner(tester, clock: clock);
+
+    clock.current = clock.current.add(const Duration(seconds: 75));
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(find.text('Hydrate'), findsOneWidget, reason: 'did not advance');
+    expect(find.text('+00:15'), findsOneWidget);
+    expect(find.text("Time's up"), findsOneWidget);
+    expect(find.text('Notify again'), findsOneWidget);
+    await tester.tap(find.text('Notify again'));
+    await tester.pump();
+  });
+
+  testWidgets('the time chip adds and removes a minute', (tester) async {
+    await pumpRunner(tester, clock: _TestClock(DateTime(2026, 1, 1, 9)));
+    expect(find.text('1m'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('One minute more'));
+    await tester.pump();
+    expect(find.text('2m'), findsOneWidget);
+    expect(find.text('02:00'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('One minute less'));
+    await tester.pump();
+    expect(find.text('1m'), findsOneWidget);
+  });
+
+  testWidgets('Rearrange reorders the steps still to come', (tester) async {
+    await pumpRunner(
+      tester,
+      stepsOverride: [
+        ...steps,
+        const RoutineStep(
+          id: 'step-3',
+          routineId: 'routine-1',
+          order: 2,
+          title: 'Plan',
+          durationSecs: 45,
+          notes: '',
+        ),
+      ],
+    );
+    expect(find.text('Next up: Stretch'), findsOneWidget);
+
+    await tester.tap(find.text('Rearrange'));
+    await tester.pumpAndSettle();
+    final sheet = find.byType(ReorderableListView);
+    expect(sheet, findsOneWidget);
+    tester.widget<ReorderableListView>(sheet).onReorderItem!(
+      1,
+      0,
+    ); // Plan before Stretch.
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Next up: Plan'), findsOneWidget);
   });
 
   testWidgets('finishing shows the summary and saves a mood', (tester) async {

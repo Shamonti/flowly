@@ -59,6 +59,7 @@ class BackupService {
           'notes': step.notes,
           'isBreak': step.isBreak,
           'skipInShort': step.skipInShort,
+          'autoNext': step.autoNext,
         };
         if (includeMedia) {
           final audio = await _embedMedia(step.audioPath, appDocsPath, media);
@@ -73,7 +74,6 @@ class BackupService {
         'color': routine.color,
         'icon': routine.icon,
         'isTemplate': routine.isTemplate,
-        'autoNext': routine.autoNext,
         'steps': stepsJson,
         'schedules': schedules
             .map(
@@ -190,7 +190,6 @@ class BackupService {
             createdAt: now,
             updatedAt: now,
             isTemplate: routine.isTemplate,
-            autoNext: routine.autoNext,
           ),
         );
         createdRoutineIds.add(routineId);
@@ -218,6 +217,7 @@ class BackupService {
               imagePath: imagePath,
               isBreak: step.isBreak,
               skipInShort: step.skipInShort,
+              autoNext: step.autoNext,
             ),
           );
           createdStepIds.add(stepId);

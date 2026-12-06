@@ -40,7 +40,7 @@ Out of scope for the MVP:
   - **Accepted risk:** the snapshot is plaintext in app-private storage and in the user's Google account backup. Google end-to-end encrypts device backups only when the phone has a screen lock.
   - **Restore safety:** on launch, `restoreSnapshotIfEmpty()` passes the snapshot through the same `validateImport()` as a user import. It runs only when no routines exist. A file that fails validation is kept as `flowly-routines.failed.json` and never imported.
 - **Export media sandbox:** Export only embeds media files that resolve under app documents `media/`; absolute paths and `../` are skipped.
-- **Foreground service visibility:** Active timers run with a foreground notification and Pause/Skip controls.
+- **Foreground service visibility:** Active timers run with a foreground notification and Pause/Done/Skip controls.
 - **Reminder safety:** Scheduled reminder notifications open a start prompt. They do not auto-start a routine without user confirmation.
 - **Release log posture:** Do not add routine titles, notes, paths, or imported JSON contents to release logs.
 

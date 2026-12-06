@@ -58,10 +58,30 @@ class FakeHistoryRepository implements HistoryRepository {
   }
 }
 
-List<RunnerStep> _steps() => const [
-  RunnerStep(stepId: 's1', title: 'Hydrate', durationSecs: 60, isBreak: false),
-  RunnerStep(stepId: 's2', title: 'Stretch', durationSecs: 30, isBreak: false),
-  RunnerStep(stepId: 's3', title: 'Plan', durationSecs: 45, isBreak: false),
+/// Auto-next on by default here, so the wall-clock advance tests read simply;
+/// the app's real default (off) is covered by the overtime tests.
+List<RunnerStep> _steps({bool autoNext = true}) => [
+  RunnerStep(
+    stepId: 's1',
+    title: 'Hydrate',
+    durationSecs: 60,
+    isBreak: false,
+    autoNext: autoNext,
+  ),
+  RunnerStep(
+    stepId: 's2',
+    title: 'Stretch',
+    durationSecs: 30,
+    isBreak: false,
+    autoNext: autoNext,
+  ),
+  RunnerStep(
+    stepId: 's3',
+    title: 'Plan',
+    durationSecs: 45,
+    isBreak: false,
+    autoNext: autoNext,
+  ),
 ];
 
 ProviderContainer _container(
@@ -279,11 +299,17 @@ void main() {
     },
   );
 
-  test('auto-advance off waits at zero; Done records a done result', () {
+  test('auto-next off waits at zero; Done records a done result', () {
     final clock = FakeClock(base);
     final container = _container(clock, FakeSessionRepository());
     final notifier = container.read(sessionControllerProvider.notifier);
-    notifier.start('r', _steps(), autoNext: false);
+    notifier.start('r', _steps(autoNext: false));
+
+    clock.current = base.add(const Duration(seconds: 59));
+    expect(
+      container.read(sessionControllerProvider)!.isTimeUpAt(clock.current),
+      isFalse,
+    );
 
     clock.current = base.add(const Duration(seconds: 75));
     notifier.tick();
@@ -291,12 +317,117 @@ void main() {
     expect(session.currentIndex, 0);
     expect(session.remainingSecsAt(clock.current), 0);
     expect(session.overtimeSecsAt(clock.current), 15);
+    expect(session.isTimeUpAt(clock.current), isTrue);
 
     notifier.markDone();
     session = container.read(sessionControllerProvider)!;
     expect(session.currentIndex, 1);
     expect(session.results.single.status, StepStatus.done);
     expect(session.results.single.secs, 75);
+  });
+
+  test('steps default to auto-next off', () {
+    const step = RunnerStep(
+      stepId: 'x',
+      title: 'X',
+      durationSecs: 10,
+      isBreak: false,
+    );
+    expect(step.autoNext, isFalse);
+    expect(
+      RunnerStep.fromJson(step.toJson()..remove('autoNext')).autoNext,
+      isFalse,
+    );
+  });
+
+  test('restore fast-forward stops at the first step without auto-next', () {
+    final steps = _steps();
+    final repo = FakeSessionRepository()
+      ..stored = RunnerSession(
+        routineId: 'r',
+        // s1 moves on by itself, s2 waits for Done, s3 is never reached.
+        steps: [steps[0], _steps(autoNext: false)[1], steps[2]],
+        currentIndex: 0,
+        phase: RunnerPhase.running,
+        stepEndsAtMs: base.millisecondsSinceEpoch + 60000,
+        remainingSecs: 60,
+        startedAtMs: base.millisecondsSinceEpoch,
+      );
+    // 60s (s1) + 30s (s2) + 40s overtime on s2.
+    final clock = FakeClock(base.add(const Duration(seconds: 130)));
+    final session = _container(clock, repo).read(sessionControllerProvider)!;
+    expect(session.currentIndex, 1);
+    expect(session.phase, RunnerPhase.running);
+    expect(session.overtimeSecsAt(clock.current), 40);
+    expect(session.results.single.stepId, 's1');
+  });
+
+  test('pausing in overtime keeps the overtime after resume', () {
+    final clock = FakeClock(base);
+    final container = _container(clock, FakeSessionRepository());
+    final notifier = container.read(sessionControllerProvider.notifier);
+    notifier.start('r', _steps(autoNext: false));
+
+    clock.current = base.add(const Duration(seconds: 70));
+    notifier.pause();
+    var session = container.read(sessionControllerProvider)!;
+    expect(session.remainingSecs, -10);
+    clock.current = base.add(const Duration(seconds: 500));
+    expect(session.overtimeSecsAt(clock.current), 10, reason: 'frozen');
+    expect(session.isTimeUpAt(clock.current), isTrue);
+
+    notifier.resume();
+    clock.current = clock.current.add(const Duration(seconds: 5));
+    session = container.read(sessionControllerProvider)!;
+    expect(session.overtimeSecsAt(clock.current), 15);
+
+    notifier.markDone();
+    session = container.read(sessionControllerProvider)!;
+    expect(session.results.single.secs, 75, reason: '60s + 15s overtime');
+  });
+
+  test('adjustTime lengthens and shortens, never below zero left', () {
+    final clock = FakeClock(base);
+    final container = _container(clock, FakeSessionRepository());
+    final notifier = container.read(sessionControllerProvider.notifier);
+    notifier.start('r', _steps(autoNext: false));
+
+    notifier.adjustTime(60);
+    var session = container.read(sessionControllerProvider)!;
+    expect(session.currentStep.durationSecs, 120);
+    expect(session.remainingSecsAt(clock.current), 120);
+
+    clock.current = base.add(const Duration(seconds: 90));
+    notifier.adjustTime(-60);
+    session = container.read(sessionControllerProvider)!;
+    // Only 30s were left, so only 30s come off.
+    expect(session.currentStep.durationSecs, 90);
+    expect(session.remainingSecsAt(clock.current), 0);
+    expect(session.steps[1].durationSecs, 30, reason: 'other steps unchanged');
+
+    notifier.pause();
+    notifier.adjustTime(60);
+    session = container.read(sessionControllerProvider)!;
+    expect(session.remainingSecsAt(clock.current), 60);
+  });
+
+  test('rearrange reorders only the remaining steps', () {
+    final clock = FakeClock(base);
+    final container = _container(clock, FakeSessionRepository());
+    final notifier = container.read(sessionControllerProvider.notifier);
+    notifier.start('r', _steps());
+
+    notifier.rearrange(['s3', 's2']);
+    var session = container.read(sessionControllerProvider)!;
+    expect(session.steps.map((s) => s.stepId), ['s1', 's3', 's2']);
+    expect(session.currentIndex, 0);
+
+    // Wrong sets are ignored.
+    notifier.rearrange(['s3']);
+    notifier.rearrange(['s1', 's2']);
+    notifier.rearrange(['s3', 's3']);
+    session = container.read(sessionControllerProvider)!;
+    expect(session.steps.map((s) => s.stepId), ['s1', 's3', 's2']);
   });
 
   test('skip records a skipped result and undo restores the step', () {
@@ -332,12 +463,13 @@ void main() {
     final restored = _container(clock, repo).read(sessionControllerProvider)!;
     expect(restored.results.single.stepId, 's1');
 
+    // Older sessions had no results and a session-level autoNext key.
     final legacy = repo.stored!.toJson()
       ..remove('results')
-      ..remove('autoNext');
+      ..['autoNext'] = true;
     final old = RunnerSession.fromJson(legacy);
     expect(old.results, isEmpty);
-    expect(old.autoNext, isTrue);
+    expect(old.steps, hasLength(3));
   });
 
   test('setMood stores mood on the finished run history entry', () async {

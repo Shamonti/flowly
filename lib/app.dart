@@ -77,7 +77,6 @@ class _FlowlyAppState extends ConsumerState<FlowlyApp> {
           routineId: routine.id,
           routineName: routine.name,
           autoStart: false,
-          autoNext: routine.autoNext,
         ),
       ),
     );
@@ -126,11 +125,7 @@ class _StartupScreen extends ConsumerWidget {
           });
           return const RoutineListScreen();
         }
-        return RunnerScreen(
-          routineId: routine.id,
-          routineName: routine.name,
-          autoNext: routine.autoNext,
-        );
+        return RunnerScreen(routineId: routine.id, routineName: routine.name);
       },
     );
   }
