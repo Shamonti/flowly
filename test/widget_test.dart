@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flowly/app.dart';
+import 'package:flowly/core/widgets/soft_widgets.dart';
 import 'package:flowly/data/models/history_entry.dart';
 import 'package:flowly/data/models/routine.dart';
 import 'package:flowly/data/models/routine_step.dart';
@@ -189,14 +190,14 @@ void main() {
 
     await tester.pumpFlowly(routines: routines, history: history);
 
-    expect(find.text('TODAY'), findsOneWidget);
+    expect(find.text('DAILY GOAL'), findsOneWidget);
     expect(find.text('50%'), findsOneWidget);
     expect(find.text('1 more to finish today.'), findsOneWidget);
     expect(find.text('10m'), findsOneWidget);
     expect(find.text('1 day'), findsOneWidget);
     // No steps yet, so Start stays disabled.
-    final start = tester.widget<IconButton>(
-      find.widgetWithIcon(IconButton, Icons.play_arrow_rounded).first,
+    final start = tester.widget<GradientIconButton>(
+      find.widgetWithIcon(GradientIconButton, Icons.play_arrow_rounded).first,
     );
     expect(start.onPressed, isNull);
   });
@@ -223,11 +224,16 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('History'), findsWidgets);
+    // Runs tab (default): today's entry with its own duration.
+    expect(find.text('Completed Morning'), findsOneWidget);
+    expect(find.text('10m'), findsOneWidget);
+
+    await tester.tap(find.text('Progress'));
+    await tester.pumpAndSettle();
     expect(find.text('Streak'), findsOneWidget);
     expect(find.text('1 day'), findsOneWidget);
-    // Focus total and the entry's own duration.
+    // Focus total and today's chart bubble.
     expect(find.text('10m'), findsNWidgets(2));
-    expect(find.text('Completed Morning'), findsOneWidget);
   });
 }
 
@@ -250,6 +256,10 @@ extension on WidgetTester {
     SessionRepository? session,
     String? initialReminderRoutineId,
   }) async {
+    // Phone-sized portrait viewport (360x800dp) like the real dashboard.
+    view.physicalSize = const Size(1080, 2400);
+    view.devicePixelRatio = 3;
+    addTearDown(view.reset);
     await pumpWidget(
       ProviderScope(
         overrides: [

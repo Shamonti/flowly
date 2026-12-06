@@ -35,47 +35,143 @@ final historyEntriesProvider = FutureProvider((ref) {
   return ref.watch(historyRepositoryProvider).list();
 });
 
-class RoutineListScreen extends ConsumerWidget {
+enum _RoutineFilter { all, todo, done }
+
+class RoutineListScreen extends ConsumerStatefulWidget {
   const RoutineListScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<RoutineListScreen> createState() => _RoutineListScreenState();
+}
+
+class _RoutineListScreenState extends ConsumerState<RoutineListScreen> {
+  var _query = '';
+  var _sortAz = false;
+  var _filter = _RoutineFilter.all;
+
+  @override
+  Widget build(BuildContext context) {
     final routines = ref.watch(routinesProvider);
     final entries =
         ref.watch(historyEntriesProvider).asData?.value ??
         const <HistoryEntry>[];
+    final doneIds = routineIdsDoneOn(entries, DateTime.now());
     return Scaffold(
       extendBody: true,
       body: SafeArea(
         bottom: false,
         child: routines.when(
-          data: (items) => ListView(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 128),
-            children: [
-              const _HomeHeader(),
-              const SizedBox(height: 20),
-              if (items.isEmpty)
-                const _EmptyRoutinesView()
-              else ...[
-                _DailyGoalCard(
-                  total: items.length,
-                  done: routinesDoneToday(
-                    entries,
-                    DateTime.now(),
-                  ).clamp(0, items.length),
-                ),
-                const SizedBox(height: 16),
-                _StatsRow(entries: entries),
-                const SizedBox(height: 28),
-                _SectionTitle('Your routines', trailing: '${items.length}'),
-                const SizedBox(height: 12),
-                for (final routine in items) ...[
-                  _RoutineCard(routine),
-                  const SizedBox(height: 14),
+          data: (items) {
+            final done = items.where((r) => doneIds.contains(r.id)).length;
+            final todo = items.where((r) => !doneIds.contains(r.id)).toList();
+            final q = _query.trim().toLowerCase();
+            final shown = items.where((r) {
+              if (q.isNotEmpty && !r.name.toLowerCase().contains(q)) {
+                return false;
+              }
+              return switch (_filter) {
+                _RoutineFilter.all => true,
+                _RoutineFilter.todo => !doneIds.contains(r.id),
+                _RoutineFilter.done => doneIds.contains(r.id),
+              };
+            }).toList();
+            if (_sortAz) {
+              shown.sort(
+                (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+              );
+            }
+            return ListView(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 128),
+              children: [
+                const _HomeHeader(),
+                const SizedBox(height: 20),
+                if (items.isEmpty)
+                  const _EmptyRoutinesView()
+                else ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          onChanged: (v) => setState(() => _query = v),
+                          textInputAction: TextInputAction.search,
+                          decoration: const InputDecoration(
+                            hintText: 'Search routines…',
+                            prefixIcon: Icon(Icons.search_rounded),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      GradientIconButton(
+                        icon: _sortAz
+                            ? Icons.sort_by_alpha_rounded
+                            : Icons.tune_rounded,
+                        tooltip: _sortAz
+                            ? 'Sorted A–Z (tap for default order)'
+                            : 'Sort A–Z',
+                        onPressed: () => setState(() => _sortAz = !_sortAz),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  _DailyGoalCard(
+                    total: items.length,
+                    done: done,
+                    next: todo.isEmpty ? null : todo.first,
+                  ),
+                  const SizedBox(height: 16),
+                  _StatsRow(entries: entries),
+                  const SizedBox(height: 28),
+                  _SectionTitle('Your routines', trailing: '${items.length}'),
+                  const SizedBox(height: 12),
+                  NeuSegmented<_RoutineFilter>(
+                    selected: _filter,
+                    onChanged: (f) => setState(() => _filter = f),
+                    segments: [
+                      NeuSegment(
+                        _RoutineFilter.all,
+                        'All',
+                        count: items.length,
+                      ),
+                      NeuSegment(
+                        _RoutineFilter.todo,
+                        'To do',
+                        count: todo.length,
+                      ),
+                      NeuSegment(
+                        _RoutineFilter.done,
+                        'Done',
+                        count: done,
+                        countColor: _green,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  if (shown.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 24),
+                      child: Text(
+                        q.isNotEmpty
+                            ? 'No routine matches "${_query.trim()}".'
+                            : _filter == _RoutineFilter.done
+                            ? 'Nothing finished yet today.'
+                            : 'All done for today.',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  for (final routine in shown) ...[
+                    _RoutineCard(
+                      routine,
+                      doneToday: doneIds.contains(routine.id),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
                 ],
               ],
-            ],
-          ),
+            );
+          },
           error: (error, _) => _LoadErrorView(
             message: 'Could not load routines.',
             detail: '$error',
@@ -86,13 +182,26 @@ class RoutineListScreen extends ConsumerWidget {
       ),
       bottomNavigationBar: _HomeNavBar(
         onCreate: () => _openEditor(context, ref),
-        onHistory: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute<void>(builder: (_) => const HistoryScreen())),
+        onHistory: () => _openHistory(context, progress: false),
+        onProgress: () => _openHistory(context, progress: true),
+        onSettings: () => _openSettings(context),
       ),
     );
   }
 }
+
+const _green = Color(0xFF22B07D);
+
+void _openHistory(BuildContext context, {required bool progress}) =>
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => HistoryScreen(showProgress: progress),
+      ),
+    );
+
+void _openSettings(BuildContext context) =>
+    Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen()));
 
 class _HomeHeader extends StatelessWidget {
   const _HomeHeader();
@@ -100,6 +209,7 @@ class _HomeHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final hour = DateTime.now().hour;
     final greeting = hour < 12
         ? 'Good morning'
@@ -108,30 +218,43 @@ class _HomeHeader extends StatelessWidget {
         : 'Good evening';
     return Row(
       children: [
+        // Raised avatar disc (no accounts: the app's own mark stands in).
+        Container(
+          width: 48,
+          height: 48,
+          decoration: ShapeDecoration(
+            color: Color.alphaBlend(
+              scheme.primary.withValues(alpha: 0.12),
+              theme.scaffoldBackgroundColor,
+            ),
+            shape: NeuBorder.of(context, radius: 48, depth: 8),
+          ),
+          child: Icon(Icons.self_improvement_rounded, color: scheme.primary),
+        ),
+        const SizedBox(width: 14),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 '$greeting,',
-                style: theme.textTheme.bodyLarge?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 2),
-              Text('Ready to flow?', style: theme.textTheme.headlineSmall),
+              Text(
+                'Ready to flow?',
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
             ],
           ),
         ),
-        Card(
-          shape: NeuBorder.of(context, radius: 16, depth: 8),
-          child: IconButton(
-            tooltip: 'Settings',
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
-            ),
-          ),
+        NeuIconButton(
+          icon: Icons.settings_outlined,
+          tooltip: 'Settings',
+          onPressed: () => _openSettings(context),
         ),
       ],
     );
@@ -139,10 +262,17 @@ class _HomeHeader extends StatelessWidget {
 }
 
 class _DailyGoalCard extends StatelessWidget {
-  const _DailyGoalCard({required this.done, required this.total});
+  const _DailyGoalCard({
+    required this.done,
+    required this.total,
+    required this.next,
+  });
 
   final int done;
   final int total;
+
+  /// First routine not finished today; null when all are done.
+  final Routine? next;
 
   @override
   Widget build(BuildContext context) {
@@ -160,7 +290,7 @@ class _DailyGoalCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'TODAY',
+                    'DAILY GOAL',
                     style: theme.textTheme.labelMedium?.copyWith(
                       color: muted,
                       fontWeight: FontWeight.w700,
@@ -193,10 +323,36 @@ class _DailyGoalCard extends StatelessWidget {
                         : '$left more to finish today.',
                     style: theme.textTheme.bodyMedium?.copyWith(color: muted),
                   ),
+                  if (next != null) ...[
+                    const SizedBox(height: 14),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 46),
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        textStyle: theme.textTheme.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      onPressed: () => _startRunner(context, next!),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'Start next',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          SizedBox(width: 6),
+                          Icon(Icons.arrow_forward_rounded, size: 18),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
-            const SizedBox(width: 16),
+            const SizedBox(width: 12),
             ProgressRing(
               value: progress,
               size: 122,
@@ -290,16 +446,22 @@ class _SectionTitle extends StatelessWidget {
   }
 }
 
-/// Floating pill nav with a raised create button in the middle.
+/// Floating pill nav: two items each side of a raised gradient create button.
 class _HomeNavBar extends StatelessWidget {
-  const _HomeNavBar({required this.onCreate, required this.onHistory});
+  const _HomeNavBar({
+    required this.onCreate,
+    required this.onHistory,
+    required this.onProgress,
+    required this.onSettings,
+  });
 
   final VoidCallback onCreate;
   final VoidCallback onHistory;
+  final VoidCallback onProgress;
+  final VoidCallback onSettings;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return SafeArea(
       top: false,
       child: Padding(
@@ -317,17 +479,31 @@ class _HomeNavBar extends StatelessWidget {
                     children: [
                       const Expanded(
                         child: _NavItem(
-                          icon: Icons.home_rounded,
+                          icon: Icons.home_outlined,
                           label: 'Home',
                           selected: true,
                         ),
                       ),
-                      const SizedBox(width: 88),
                       Expanded(
                         child: _NavItem(
-                          icon: Icons.insights_rounded,
+                          icon: Icons.calendar_today_outlined,
                           label: 'History',
                           onTap: onHistory,
+                        ),
+                      ),
+                      const SizedBox(width: 84),
+                      Expanded(
+                        child: _NavItem(
+                          icon: Icons.bar_chart_rounded,
+                          label: 'Progress',
+                          onTap: onProgress,
+                        ),
+                      ),
+                      Expanded(
+                        child: _NavItem(
+                          icon: Icons.person_outline_rounded,
+                          label: 'Profile & settings',
+                          onTap: onSettings,
                         ),
                       ),
                     ],
@@ -336,32 +512,12 @@ class _HomeNavBar extends StatelessWidget {
               ),
               Positioned(
                 top: 0,
-                child: Tooltip(
-                  message: 'Create routine',
-                  child: Material(
-                    color: scheme.primary,
-                    shape: const CircleBorder(),
-                    elevation: 10,
-                    shadowColor: scheme.primary.withValues(alpha: 0.6),
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: onCreate,
-                      child: Ink(
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          gradient: AppTheme.primaryGradient(scheme.primary),
-                        ),
-                        child: SizedBox.square(
-                          dimension: 66,
-                          child: Icon(
-                            Icons.add_rounded,
-                            size: 34,
-                            color: scheme.onPrimary,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                child: GradientIconButton(
+                  icon: Icons.add_rounded,
+                  tooltip: 'Create routine',
+                  onPressed: onCreate,
+                  size: 66,
+                  circle: true,
                 ),
               ),
             ],
@@ -412,29 +568,217 @@ class _NavItem extends StatelessWidget {
   }
 }
 
-class HistoryScreen extends ConsumerWidget {
-  const HistoryScreen({super.key});
+const _weekdayShort = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const _monthNames = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+String _shortDate(DateTime d) =>
+    '${_weekdayShort[d.weekday - 1]}, ${d.day} ${_monthNames[d.month - 1].substring(0, 3)}';
+
+String _hhmm(DateTime d) {
+  final l = d.toLocal();
+  return '${l.hour.toString().padLeft(2, '0')}:${l.minute.toString().padLeft(2, '0')}';
+}
+
+DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+
+/// Week view of finished runs (the design's "My Tasks" screen): day strip,
+/// runs for the picked day, and a Progress tab with stats and a chart.
+class HistoryScreen extends ConsumerStatefulWidget {
+  const HistoryScreen({super.key, this.showProgress = false});
+
+  final bool showProgress;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<HistoryScreen> createState() => _HistoryScreenState();
+}
+
+class _HistoryScreenState extends ConsumerState<HistoryScreen> {
+  late var _day = _dateOnly(DateTime.now());
+  late var _progress = widget.showProgress;
+  var _chartRuns = false;
+
+  @override
+  Widget build(BuildContext context) {
     final history = ref.watch(historyEntriesProvider);
+    final theme = Theme.of(context);
+    final today = _dateOnly(DateTime.now());
+    final weekStart = _day.subtract(Duration(days: _day.weekday - 1));
+    final week = [for (var i = 0; i < 7; i++) weekStart.add(Duration(days: i))];
+    final canGoForward = week.last.isBefore(today);
     return Scaffold(
-      appBar: AppBar(title: const Text('History')),
       body: SafeArea(
         child: history.when(
           data: (entries) {
-            if (entries.isEmpty) {
-              return const _EmptyHistoryView();
-            }
-            return ListView.separated(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-              itemBuilder: (context, index) {
-                if (index == 0) return _StatsRow(entries: entries);
-                return _HistoryTile(entry: entries[index - 1]);
-              },
-              separatorBuilder: (_, index) =>
-                  SizedBox(height: index == 0 ? 20 : 12),
-              itemCount: entries.length + 1,
+            final weekRuns = entries
+                .where((e) => week.any((d) => isSameLocalDay(e.endedAt, d)))
+                .length;
+            final dayEntries = entries
+                .where((e) => isSameLocalDay(e.endedAt, _day))
+                .toList();
+            return ListView(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+              children: [
+                Row(
+                  children: [
+                    NeuIconButton(
+                      icon: Icons.arrow_back_rounded,
+                      tooltip: 'Back',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'History',
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            '$weekRuns run${weekRuns == 1 ? '' : 's'} this week',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    NeuIconButton(
+                      icon: Icons.calendar_today_outlined,
+                      tooltip: 'Jump to today',
+                      onPressed: () => setState(() => _day = today),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 22),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${_monthNames[_day.month - 1]} ${_day.year}',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    NeuIconButton(
+                      icon: Icons.chevron_left_rounded,
+                      tooltip: 'Previous week',
+                      size: 38,
+                      onPressed: () => setState(
+                        () => _day = _day.subtract(const Duration(days: 7)),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    NeuIconButton(
+                      icon: Icons.chevron_right_rounded,
+                      tooltip: 'Next week',
+                      size: 38,
+                      onPressed: canGoForward
+                          ? () => setState(() {
+                              final next = _day.add(const Duration(days: 7));
+                              _day = next.isAfter(today) ? today : next;
+                            })
+                          : null,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    for (final d in week)
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 3),
+                          child: _DayTile(
+                            day: d,
+                            selected: d == _day,
+                            hasRuns: entries.any(
+                              (e) => isSameLocalDay(e.endedAt, d),
+                            ),
+                            onTap: d.isAfter(today)
+                                ? null
+                                : () => setState(() => _day = d),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                NeuSegmented<bool>(
+                  selected: _progress,
+                  onChanged: (v) => setState(() => _progress = v),
+                  segments: [
+                    NeuSegment(false, 'Runs', count: dayEntries.length),
+                    const NeuSegment(true, 'Progress'),
+                  ],
+                ),
+                const SizedBox(height: 22),
+                if (_progress) ...[
+                  _StatsRow(entries: entries),
+                  const SizedBox(height: 16),
+                  _ChartCard(
+                    entries: entries,
+                    week: week,
+                    day: _day,
+                    runs: _chartRuns,
+                    onMetric: (v) => setState(() => _chartRuns = v),
+                  ),
+                ] else ...[
+                  Row(
+                    children: [
+                      Text(
+                        _day == today
+                            ? 'Today'
+                            : _weekdayShort[_day.weekday - 1],
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        _shortDate(_day),
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  if (entries.isEmpty)
+                    const _EmptyHistoryView()
+                  else if (dayEntries.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 28),
+                      child: Text(
+                        'No runs on this day.',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  for (final entry in dayEntries) ...[
+                    _HistoryTile(entry: entry),
+                    const SizedBox(height: 14),
+                  ],
+                ],
+              ],
             );
           },
           error: (error, _) => _LoadErrorView(
@@ -449,6 +793,188 @@ class HistoryScreen extends ConsumerWidget {
   }
 }
 
+/// Raised day tile; the picked day is a gradient tile, a dot marks run days.
+class _DayTile extends StatelessWidget {
+  const _DayTile({
+    required this.day,
+    required this.selected,
+    required this.hasRuns,
+    required this.onTap,
+  });
+
+  final DateTime day;
+  final bool selected;
+  final bool hasRuns;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final fg = selected
+        ? scheme.onPrimary
+        : onTap == null
+        ? scheme.onSurfaceVariant.withValues(alpha: 0.5)
+        : scheme.onSurface;
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(16),
+    );
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '${_weekdayShort[day.weekday - 1]} ${day.day}',
+      child: Material(
+        color: selected ? scheme.primary : theme.scaffoldBackgroundColor,
+        shape: selected ? shape : NeuBorder.of(context, radius: 16, depth: 8),
+        elevation: selected ? 8 : 0,
+        shadowColor: scheme.primary.withValues(alpha: 0.5),
+        child: InkWell(
+          customBorder: shape,
+          onTap: onTap,
+          child: Ink(
+            decoration: selected
+                ? ShapeDecoration(
+                    shape: shape,
+                    gradient: AppTheme.primaryGradient(scheme.primary),
+                  )
+                : null,
+            child: ExcludeSemantics(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: Column(
+                  children: [
+                    Text(
+                      _weekdayShort[day.weekday - 1],
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: selected
+                            ? scheme.onPrimary.withValues(alpha: 0.85)
+                            : scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${day.day}',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: fg,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Container(
+                      width: 5,
+                      height: 5,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: !hasRuns
+                            ? Colors.transparent
+                            : selected
+                            ? scheme.onPrimary
+                            : _green,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Weekly line chart card: Time / Runs toggle and the week's date range.
+class _ChartCard extends StatelessWidget {
+  const _ChartCard({
+    required this.entries,
+    required this.week,
+    required this.day,
+    required this.runs,
+    required this.onMetric,
+  });
+
+  final List<HistoryEntry> entries;
+  final List<DateTime> week;
+  final DateTime day;
+  final bool runs;
+  final ValueChanged<bool> onMetric;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final values = [
+      for (final d in week)
+        entries
+            .where((e) => isSameLocalDay(e.endedAt, d))
+            .fold<double>(0, (sum, e) => sum + (runs ? 1 : e.totalTimeSecs)),
+    ];
+    final i = week.indexOf(day);
+    final v = values[i];
+    final bubble = runs ? '${v.round()}' : _formatDuration(v.round());
+    String md(DateTime d) =>
+        '${_monthNames[d.month - 1].substring(0, 3)} ${d.day}';
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: NeuSegmented<bool>(
+                    selected: runs,
+                    onChanged: onMetric,
+                    segments: const [
+                      NeuSegment(false, 'Time'),
+                      NeuSegment(true, 'Runs'),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 13,
+                  ),
+                  decoration: ShapeDecoration(
+                    color: theme.scaffoldBackgroundColor,
+                    shape: NeuBorder.of(context, radius: 999, depth: 6),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.calendar_today_outlined,
+                        size: 15,
+                        color: theme.colorScheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '${md(week.first)} – ${md(week.last)}',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            SoftLineChart(
+              values: values,
+              labels: [for (final d in week) _weekdayShort[d.weekday - 1]],
+              highlight: i,
+              bubble: bubble,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A finished run as a task card: checked inset box, tag, time range.
 class _HistoryTile extends ConsumerWidget {
   const _HistoryTile({required this.entry});
 
@@ -456,40 +982,80 @@ class _HistoryTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final ended = entry.endedAt.toLocal();
-    final date =
-        '${ended.year}-${ended.month.toString().padLeft(2, '0')}-${ended.day.toString().padLeft(2, '0')}';
-    final routines = ref.watch(routinesProvider);
-    final name = routines.maybeWhen(
-      data: (items) {
-        for (final routine in items) {
-          if (routine.id == entry.routineId) return routine.name;
-        }
-        return null;
-      },
-      orElse: () => null,
-    );
-    const done = Color(0xFF22B07D);
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final routine = ref
+        .watch(routinesProvider)
+        .asData
+        ?.value
+        .where((r) => r.id == entry.routineId)
+        .firstOrNull;
+    final color = routine == null
+        ? theme.colorScheme.primary
+        : _parseColor(routine.color);
     return Card(
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        leading: Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: done.withValues(alpha: 0.14),
-            shape: BoxShape.circle,
-          ),
-          child: const Icon(Icons.check_rounded, color: done),
-        ),
-        title: Text(
-          name == null ? 'Completed routine' : 'Completed $name',
-          style: const TextStyle(fontWeight: FontWeight.w600),
-        ),
-        subtitle: Text('$date · ${entry.stepsCompleted} steps'),
-        trailing: Text(
-          _formatDuration(entry.totalTimeSecs),
-          style: Theme.of(context).textTheme.titleMedium
-              ?.copyWith(fontWeight: FontWeight.w700),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: ShapeDecoration(
+                color: theme.scaffoldBackgroundColor,
+                shape: NeuBorder.of(context, radius: 10, depth: 5, inset: true),
+              ),
+              child: Icon(
+                Icons.check_rounded,
+                size: 20,
+                color: theme.colorScheme.primary,
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    routine == null
+                        ? 'Completed routine'
+                        : 'Completed ${routine.name}',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      TagPill(
+                        label:
+                            '${entry.stepsCompleted} step${entry.stepsCompleted == 1 ? '' : 's'}',
+                        color: color,
+                      ),
+                      const SizedBox(width: 10),
+                      Icon(Icons.schedule_rounded, size: 15, color: muted),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          '${_hhmm(entry.startedAt)} – ${_hhmm(entry.endedAt)}',
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: muted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            Text(
+              _formatDuration(entry.totalTimeSecs),
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -632,9 +1198,10 @@ class _EmptyRoutinesView extends ConsumerWidget {
 }
 
 class _RoutineCard extends ConsumerWidget {
-  const _RoutineCard(this.routine);
+  const _RoutineCard(this.routine, {this.doneToday = false});
 
   final Routine routine;
+  final bool doneToday;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -645,16 +1212,42 @@ class _RoutineCard extends ConsumerWidget {
       data: (items) => items.isNotEmpty,
       orElse: () => false,
     );
-    final summary = steps.maybeWhen(
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final Widget summary = steps.maybeWhen(
       data: (items) {
-        if (items.isEmpty) return 'No steps yet · tap to add some';
+        if (items.isEmpty) {
+          return Text(
+            'No steps yet · tap to add some',
+            style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+          );
+        }
         final totalSecs = items.fold<int>(
           0,
           (sum, step) => sum + step.durationSecs,
         );
-        return '${items.length} step${items.length == 1 ? '' : 's'} · ${_formatDuration(totalSecs)}';
+        return Row(
+          children: [
+            TagPill(
+              label: '${items.length} step${items.length == 1 ? '' : 's'}',
+              color: color,
+            ),
+            const SizedBox(width: 10),
+            Icon(Icons.schedule_rounded, size: 15, color: muted),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                _formatDuration(totalSecs),
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(color: muted),
+              ),
+            ),
+          ],
+        );
       },
-      orElse: () => 'Loading steps…',
+      orElse: () => Text(
+        'Loading steps…',
+        style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+      ),
     );
     return Card(
       child: InkWell(
@@ -681,45 +1274,26 @@ class _RoutineCard extends ConsumerWidget {
                       routine.name,
                       style: theme.textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w700,
+                        // Finished today: struck through like a done task.
+                        decoration: doneToday
+                            ? TextDecoration.lineThrough
+                            : null,
+                        color: doneToday ? muted : null,
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      summary,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
+                    const SizedBox(height: 6),
+                    summary,
                   ],
                 ),
               ),
-              IconButton.filled(
+              GradientIconButton(
                 tooltip: 'Start ${routine.name}',
-                iconSize: 28,
-                style:
-                    IconButton.styleFrom(
-                      elevation: 6,
-                      shadowColor: theme.colorScheme.primary.withValues(
-                        alpha: 0.55,
-                      ),
-                    ).copyWith(
-                      backgroundBuilder: (context, states, child) =>
-                          states.contains(WidgetState.disabled)
-                          ? child!
-                          : DecoratedBox(
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                gradient: AppTheme.primaryGradient(
-                                  theme.colorScheme.primary,
-                                ),
-                              ),
-                              child: child,
-                            ),
-                    ),
+                icon: Icons.play_arrow_rounded,
+                size: 48,
+                circle: true,
                 onPressed: hasSteps
                     ? () => _startRunner(context, routine)
                     : null,
-                icon: const Icon(Icons.play_arrow_rounded),
               ),
               PopupMenuButton<String>(
                 tooltip: 'More for ${routine.name}',

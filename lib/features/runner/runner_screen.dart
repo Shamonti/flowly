@@ -237,43 +237,150 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
         if (!didPop) _confirmExit();
       },
       child: Scaffold(
-        appBar: AppBar(
-          title: Text(widget.routineName),
-          leading: IconButton(
-            icon: const Icon(Icons.close),
-            tooltip: 'End session',
-            onPressed: _confirmExit,
+        body: SafeArea(
+          child: Column(
+            children: [
+              _RunnerHeader(
+                title: widget.routineName,
+                subtitle:
+                    session == null || session.phase == RunnerPhase.completed
+                    ? _todayLabel()
+                    : 'Step ${session.currentIndex + 1} of ${session.steps.length}',
+                onClose: _confirmExit,
+                onSkip:
+                    session == null || session.phase == RunnerPhase.completed
+                    ? null
+                    : ref.read(sessionControllerProvider.notifier).skip,
+              ),
+              Expanded(child: _content(session)),
+            ],
           ),
         ),
-        body: SafeArea(
-          child: session == null && _introSteps != null
-              ? _BreathingIntro(
-                  onDone: () {
-                    final steps = _introSteps!;
-                    setState(() => _introSteps = null);
-                    _begin(steps);
+      ),
+    );
+  }
+
+  Widget _content(RunnerSession? session) {
+    return session == null && _introSteps != null
+        ? _BreathingIntro(
+            onDone: () {
+              final steps = _introSteps!;
+              setState(() => _introSteps = null);
+              _begin(steps);
+            },
+          )
+        : session == null
+        ? _missingSteps
+              ? _MissingStepsView(
+                  routineName: widget.routineName,
+                  onEditLeave: () {
+                    ref.read(sessionControllerProvider.notifier).reset();
+                    Navigator.of(context).pop();
                   },
                 )
-              : session == null
-              ? _missingSteps
-                    ? _MissingStepsView(
-                        routineName: widget.routineName,
-                        onEditLeave: () {
-                          ref.read(sessionControllerProvider.notifier).reset();
-                          Navigator.of(context).pop();
-                        },
-                      )
-                    : widget.autoStart
-                    ? const Center(child: CircularProgressIndicator())
-                    : _StartPrompt(
-                        routineName: widget.routineName,
-                        onStart: _startSession,
-                      )
-              : _RunnerBody(
-                  session: session,
-                  onExit: () => Navigator.of(context).pop(),
+              : widget.autoStart
+              ? const Center(child: CircularProgressIndicator())
+              : _StartPrompt(
+                  routineName: widget.routineName,
+                  onStart: _startSession,
+                )
+        : _RunnerBody(
+            session: session,
+            onExit: () => Navigator.of(context).pop(),
+          );
+  }
+}
+
+const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const _months = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+String _todayLabel() {
+  final now = DateTime.now();
+  return '${_weekdays[now.weekday - 1]}, ${now.day} ${_months[now.month - 1]}';
+}
+
+/// Raised close / more buttons around a centred title and subtitle.
+class _RunnerHeader extends StatelessWidget {
+  const _RunnerHeader({
+    required this.title,
+    required this.subtitle,
+    required this.onClose,
+    required this.onSkip,
+  });
+
+  final String title;
+  final String subtitle;
+  final VoidCallback onClose;
+  final VoidCallback? onSkip;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+      child: Row(
+        children: [
+          NeuIconButton(
+            icon: Icons.close_rounded,
+            tooltip: 'End session',
+            onPressed: onClose,
+          ),
+          Expanded(
+            child: Column(
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-        ),
+                Text(
+                  subtitle,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Card(
+            shape: NeuBorder.of(context, radius: 16, depth: 8),
+            child: SizedBox.square(
+              dimension: 48,
+              child: PopupMenuButton<String>(
+                tooltip: 'More',
+                icon: const Icon(Icons.more_horiz_rounded),
+                onSelected: (value) {
+                  if (value == 'skip') onSkip?.call();
+                  if (value == 'end') onClose();
+                },
+                itemBuilder: (context) => [
+                  if (onSkip != null)
+                    const PopupMenuItem(
+                      value: 'skip',
+                      child: Text('Skip this step'),
+                    ),
+                  const PopupMenuItem(value: 'end', child: Text('End session')),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -315,9 +422,9 @@ class _RunnerBody extends ConsumerWidget {
         ? null
         : ref.watch(mediaStoreProvider).asData?.value.resolve(step.imagePath!);
     // Ring shrinks on short screens so controls never get pushed off.
-    final ringSize = (MediaQuery.sizeOf(context).height * 0.3).clamp(
-      150.0,
-      250.0,
+    final ringSize = (MediaQuery.sizeOf(context).height * 0.36).clamp(
+      180.0,
+      300.0,
     );
 
     void skip() {
@@ -349,6 +456,7 @@ class _RunnerBody extends ConsumerWidget {
                 value: stepProgress,
                 size: ringSize,
                 strokeWidth: 14,
+                dotted: true,
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -358,8 +466,8 @@ class _RunnerBody extends ConsumerWidget {
                         child: ClipOval(
                           child: Image.file(
                             image,
-                            width: ringSize * 0.28,
-                            height: ringSize * 0.28,
+                            width: ringSize * 0.22,
+                            height: ringSize * 0.22,
                             fit: BoxFit.cover,
                             semanticLabel: step.title,
                             errorBuilder: (_, _, _) => const SizedBox.shrink(),
@@ -370,7 +478,7 @@ class _RunnerBody extends ConsumerWidget {
                       timeUp
                           ? '+${_formatDuration(overtime)}'
                           : _formatDuration(remaining),
-                      style: theme.textTheme.displayMedium?.copyWith(
+                      style: theme.textTheme.displaySmall?.copyWith(
                         fontWeight: FontWeight.w800,
                         letterSpacing: -1,
                         color: timeUp ? scheme.primary : null,
@@ -398,29 +506,17 @@ class _RunnerBody extends ConsumerWidget {
           const SizedBox(height: 20),
           if (step.isBreak)
             Center(
-              child: Container(
-                margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: scheme.primary.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  'Break',
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: scheme.primary,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: TagPill(label: 'Break', color: scheme.primary),
               ),
             ),
           Text(
             step.title,
             textAlign: TextAlign.center,
-            style: theme.textTheme.headlineSmall,
+            style: theme.textTheme.headlineSmall?.copyWith(
+              fontWeight: FontWeight.w800,
+            ),
           ),
           if (step.notes.isNotEmpty) ...[
             const SizedBox(height: 6),
@@ -436,11 +532,11 @@ class _RunnerBody extends ConsumerWidget {
           Text(
             nextTitle != null ? 'Next up: $nextTitle' : 'Last step',
             textAlign: TextAlign.center,
-            style: theme.textTheme.bodyLarge?.copyWith(
+            style: theme.textTheme.bodyMedium?.copyWith(
               color: scheme.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 18),
           Row(
             children: [
               Expanded(
@@ -449,6 +545,7 @@ class _RunnerBody extends ConsumerWidget {
                   color: scheme.primary,
                   value: '${session.currentIndex + 1}/${session.steps.length}',
                   label: 'Step',
+                  inline: true,
                 ),
               ),
               const SizedBox(width: 12),
@@ -457,7 +554,8 @@ class _RunnerBody extends ConsumerWidget {
                   icon: Icons.hourglass_bottom_rounded,
                   color: const Color(0xFFF2706B),
                   value: _formatDuration(routineLeft),
-                  label: 'Routine left',
+                  label: 'Left',
+                  inline: true,
                 ),
               ),
               const SizedBox(width: 12),
@@ -467,29 +565,18 @@ class _RunnerBody extends ConsumerWidget {
                   color: const Color(0xFF22B07D),
                   value: _formatDuration(elapsed.clamp(0, 359999)),
                   label: 'Elapsed',
+                  inline: true,
                 ),
               ),
             ],
           ),
           const Spacer(),
-          if (!session.autoNext) ...[
-            FilledButton(
-              onPressed: notifier.markDone,
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.check_rounded),
-                  SizedBox(width: 6),
-                  Text('Done'),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
+          // Design's bottom action row: raised | gradient | raised.
           Row(
             children: [
               Expanded(
                 child: OutlinedButton(
+                  style: _rowButton,
                   onPressed: skip,
                   child: Text(session.isLastStep ? 'Finish' : 'Skip step'),
                 ),
@@ -498,14 +585,33 @@ class _RunnerBody extends ConsumerWidget {
               Expanded(
                 child: session.autoNext
                     ? FilledButton(
+                        style: _rowButton,
                         onPressed: paused ? notifier.resume : notifier.pause,
                         child: _PauseLabel(paused: paused),
                       )
-                    : OutlinedButton(
-                        onPressed: paused ? notifier.resume : notifier.pause,
-                        child: _PauseLabel(paused: paused),
+                    : FilledButton(
+                        style: _rowButton,
+                        onPressed: notifier.markDone,
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.check_rounded, size: 20),
+                            SizedBox(width: 6),
+                            Text('Done'),
+                          ],
+                        ),
                       ),
               ),
+              if (!session.autoNext) ...[
+                const SizedBox(width: 12),
+                Expanded(
+                  child: OutlinedButton(
+                    style: _rowButton,
+                    onPressed: paused ? notifier.resume : notifier.pause,
+                    child: _PauseLabel(paused: paused),
+                  ),
+                ),
+              ],
             ],
           ),
         ],
@@ -513,6 +619,10 @@ class _RunnerBody extends ConsumerWidget {
     );
   }
 }
+
+final _rowButton = ButtonStyle(
+  padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 8)),
+);
 
 class _PauseLabel extends StatelessWidget {
   const _PauseLabel({required this.paused});
@@ -524,8 +634,8 @@ class _PauseLabel extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
-        const SizedBox(width: 6),
+        Icon(paused ? Icons.play_arrow_rounded : Icons.pause_rounded, size: 20),
+        const SizedBox(width: 4),
         Text(paused ? 'Resume' : 'Pause'),
       ],
     );
@@ -575,8 +685,9 @@ class _CompletedViewState extends ConsumerState<_CompletedView> {
         Center(
           child: ProgressRing(
             value: 1,
-            size: 150,
+            size: 190,
             strokeWidth: 12,
+            dotted: true,
             child: Icon(Icons.check_rounded, size: 64, color: scheme.primary),
           ),
         ),
@@ -716,8 +827,9 @@ class _BreathingIntroState extends State<_BreathingIntro>
               Center(
                 child: ProgressRing(
                   value: fill,
-                  size: 220,
+                  size: 260,
                   strokeWidth: 14,
+                  dotted: true,
                   child: Text(
                     inhale ? 'Breathe in' : 'Breathe out',
                     style: theme.textTheme.headlineSmall,

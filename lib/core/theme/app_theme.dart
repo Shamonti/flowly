@@ -70,8 +70,16 @@ class AppTheme {
     final well = NeuInputBorder(light: light, shade: shade);
     final primary = colorScheme.primary;
     final gradient = primaryGradient(primary);
-    const buttonText = TextStyle(fontSize: 16, fontWeight: FontWeight.w600);
-    final base = ThemeData(colorScheme: colorScheme, useMaterial3: true);
+    const buttonText = TextStyle(
+      fontFamily: 'PlusJakartaSans',
+      fontSize: 16,
+      fontWeight: FontWeight.w700,
+    );
+    final base = ThemeData(
+      colorScheme: colorScheme,
+      useMaterial3: true,
+      fontFamily: 'PlusJakartaSans',
+    );
     return base.copyWith(
       scaffoldBackgroundColor: canvas,
       textTheme: base.textTheme.copyWith(
@@ -98,6 +106,7 @@ class AppTheme {
         elevation: 0,
         scrolledUnderElevation: 0,
         titleTextStyle: TextStyle(
+          fontFamily: 'PlusJakartaSans',
           color: colorScheme.onSurface,
           fontSize: 18,
           fontWeight: FontWeight.w700,

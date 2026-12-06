@@ -160,11 +160,13 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
                     const SizedBox(height: 24),
                     Row(
                       children: [
-                        Text(
-                          'Reminders',
-                          style: Theme.of(context).textTheme.titleLarge,
+                        Expanded(
+                          child: Text(
+                            'Reminders',
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
                         ),
-                        const Spacer(),
                         TextButton.icon(
                           onPressed: () => _editSchedule(),
                           icon: const Icon(Icons.add),

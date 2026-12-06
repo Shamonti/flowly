@@ -6,17 +6,21 @@ import '../features/runner/runner_models.dart';
 int totalHistoryTimeSecs(Iterable<HistoryEntry> entries) =>
     entries.fold(0, (total, entry) => total + entry.totalTimeSecs);
 
+/// Ids of routines finished on [day]'s local calendar day.
+Set<String> routineIdsDoneOn(Iterable<HistoryEntry> entries, DateTime day) =>
+    entries
+        .where((entry) => isSameLocalDay(entry.endedAt, day))
+        .map((entry) => entry.routineId)
+        .toSet();
+
+bool isSameLocalDay(DateTime a, DateTime day) {
+  final l = a.toLocal();
+  return l.year == day.year && l.month == day.month && l.day == day.day;
+}
+
 /// Distinct routines finished on [now]'s local calendar day.
-int routinesDoneToday(Iterable<HistoryEntry> entries, DateTime now) => entries
-    .where((entry) {
-      final ended = entry.endedAt.toLocal();
-      return ended.year == now.year &&
-          ended.month == now.month &&
-          ended.day == now.day;
-    })
-    .map((entry) => entry.routineId)
-    .toSet()
-    .length;
+int routinesDoneToday(Iterable<HistoryEntry> entries, DateTime now) =>
+    routineIdsDoneOn(entries, now).length;
 
 int currentDailyStreak(Iterable<HistoryEntry> entries, DateTime now) {
   final days = entries
