@@ -117,6 +117,41 @@ class ReminderScheduler {
     await Workmanager().cancelByUniqueName(scheduleId);
   }
 
+  /// One fixed id: each overtime nudge replaces the last.
+  static const _nudgeId = 0x464c4f57;
+
+  /// Heads-up "time's up / N min over" during a run. The timer notification
+  /// can't alert (onlyAlertOnce), and the voice is silent when muted.
+  static Future<void> showNudge(String title, String body) async {
+    if (!_isAndroid) return;
+    try {
+      await ensureNotificationsInitialized();
+      await _notifications.show(
+        id: _nudgeId,
+        title: title,
+        body: body,
+        notificationDetails: const NotificationDetails(
+          android: AndroidNotificationDetails(
+            _channelId,
+            _channelName,
+            importance: Importance.high,
+            priority: Priority.high,
+            timeoutAfter: 4 * 60 * 1000,
+          ),
+        ),
+      );
+    } catch (_) {
+      // Best effort: the voice and timer notification still say time's up.
+    }
+  }
+
+  static Future<void> cancelNudge() async {
+    if (!_isAndroid || !_notificationsReady) return;
+    try {
+      await _notifications.cancel(id: _nudgeId);
+    } catch (_) {}
+  }
+
   static Future<void> showReminder(Schedule schedule) async {
     await _notifications.show(
       id: schedule.id.hashCode,

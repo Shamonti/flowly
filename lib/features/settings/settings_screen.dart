@@ -13,7 +13,7 @@ import '../../services/delete_all_service.dart';
 import '../../services/import_validator.dart';
 import '../../services/runner_foreground_service.dart';
 import '../routines/routine_list_screen.dart'
-    show historyEntriesProvider, routinesProvider;
+    show activeSchedulesProvider, historyEntriesProvider, routinesProvider;
 import '../runner/session_controller.dart';
 import 'settings_controller.dart';
 
@@ -69,9 +69,9 @@ class SettingsScreen extends ConsumerWidget {
                   ref.read(ttsMutedProvider.notifier).setMuted(!on),
             ),
             SwitchListTile(
-              secondary: const Icon(Icons.graphic_eq_rounded),
-              title: const Text('Background noise'),
-              subtitle: const Text('Soft brown noise while a routine runs.'),
+              secondary: const Icon(Icons.water_drop_outlined),
+              title: const Text('Rain sounds'),
+              subtitle: const Text('Gentle rain while a routine runs.'),
               value: ref.watch(backgroundNoiseProvider),
               onChanged: ref.read(backgroundNoiseProvider.notifier).set,
             ),
@@ -196,6 +196,7 @@ Future<void> _importData(BuildContext context, WidgetRef ref) async {
     final count = await service.commitImport(result.bundle!);
     ref
       ..invalidate(routinesProvider)
+      ..invalidate(activeSchedulesProvider)
       ..invalidate(historyEntriesProvider);
     messenger.showSnackBar(
       SnackBar(content: Text('Imported $count routine(s).')),
@@ -276,29 +277,38 @@ Future<void> _deleteAll(BuildContext context, WidgetRef ref) async {
     context: context,
     builder: (context) => const _DeleteAllDialog(),
   );
-  if (confirmed != true) return;
+  if (confirmed != true || !context.mounted) return;
+  final messenger = ScaffoldMessenger.of(context);
+  final container = ProviderScope.containerOf(context, listen: false);
 
-  if (_isAndroid) {
-    await RunnerForegroundService.stop();
-    await RunnerForegroundService.clearPendingAction();
+  try {
+    if (_isAndroid) {
+      await RunnerForegroundService.stop();
+      await RunnerForegroundService.clearPendingAction();
+    }
+    await DeleteAllService(
+      boxes: container.read(flowlyBoxesProvider),
+      scheduleRepository: container.read(scheduleRepositoryProvider),
+      sessionRepository: container.read(sessionRepositoryProvider),
+    ).run();
+  } catch (_) {
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Delete failed. Please try again.')),
+    );
+    return;
+  } finally {
+    // The controller may still hold an in-memory session even though its
+    // backing data was just wiped; invalidate so it rebuilds from the
+    // now-empty store instead of a stale in-memory RunnerSession.
+    container
+      ..invalidate(sessionControllerProvider)
+      ..invalidate(routinesProvider)
+      ..invalidate(activeSchedulesProvider)
+      ..invalidate(historyEntriesProvider);
   }
-
-  final service = DeleteAllService(
-    boxes: ref.read(flowlyBoxesProvider),
-    scheduleRepository: ref.read(scheduleRepositoryProvider),
-    sessionRepository: ref.read(sessionRepositoryProvider),
+  messenger.showSnackBar(
+    const SnackBar(content: Text('All local data deleted.')),
   );
-  await service.run();
-  // The controller may still hold an in-memory session even though its
-  // backing data was just wiped; invalidate so it rebuilds from the
-  // now-empty store instead of a stale in-memory RunnerSession.
-  ref.invalidate(sessionControllerProvider);
-  ref
-    ..invalidate(routinesProvider)
-    ..invalidate(historyEntriesProvider);
-  if (!context.mounted) return;
-  ScaffoldMessenger.of(context)
-      .showSnackBar(const SnackBar(content: Text('All local data deleted.')));
 }
 
 class _DeleteAllDialog extends StatefulWidget {
@@ -322,22 +332,25 @@ class _DeleteAllDialogState extends State<_DeleteAllDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: const Text('Delete all data?'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Text(
-            'This permanently deletes every routine, step, reminder, and '
-            'history entry on this device. This cannot be undone.',
-          ),
-          const SizedBox(height: 12),
-          Text('Type $_deleteConfirmPhrase to confirm:'),
-          TextField(
-            controller: _controller,
-            autofocus: true,
-            onChanged: (value) =>
-                setState(() => _canConfirm = value == _deleteConfirmPhrase),
-          ),
-        ],
+      // Scrolls so the autofocused field's keyboard can't overflow it.
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'This permanently deletes every routine, step, reminder, and '
+              'history entry on this device. This cannot be undone.',
+            ),
+            const SizedBox(height: 12),
+            Text('Type $_deleteConfirmPhrase to confirm:'),
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              onChanged: (value) =>
+                  setState(() => _canConfirm = value == _deleteConfirmPhrase),
+            ),
+          ],
+        ),
       ),
       actions: [
         TextButton(

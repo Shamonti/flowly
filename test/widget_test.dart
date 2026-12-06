@@ -258,6 +258,13 @@ void main() {
     expect(find.widgetWithText(OutlinedButton, 'Resume'), findsOneWidget);
     expect(find.text('Build your first routine'), findsNothing);
 
+    // Resuming must not swap the runner out for a loading spinner (the
+    // startup screen used to refetch on every session change).
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Resume'));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.widgetWithText(OutlinedButton, 'Pause'), findsOneWidget);
+
     // Ending it lands on the routine list, not a black screen: the
     // restored runner is the root page, so there is nothing to pop.
     await tester.tap(find.byTooltip('End session'));
@@ -310,7 +317,9 @@ void main() {
     await tester.enterText(find.widgetWithText(TextFormField, 'Title'), 'Read');
     await tester.tap(find.text('Save').last);
     await tester.pumpAndSettle();
+    // A double tap on Save must not create the routine twice.
     await tester.tap(find.text('Save'));
+    await tester.tap(find.text('Save'), warnIfMissed: false);
     await tester.pumpAndSettle();
 
     expect((await routines.list()).single.name, 'Evening');
@@ -364,6 +373,20 @@ void main() {
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
     expect(find.byTooltip(menu), findsNothing);
+
+    // Undo puts the step back in the draft.
+    tester.widget<SnackBarAction>(find.byType(SnackBarAction)).onPressed();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip(menu), findsOneWidget);
+
+    // Back with unsaved edits asks first.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Discard changes?'), findsOneWidget);
+    await tester.tap(find.text('Discard'));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit routine'), findsNothing);
+    expect(await steps.get('long'), isNotNull, reason: 'nothing was saved');
   });
 
   testWidgets('home dashboard shows today progress, stats and start', (

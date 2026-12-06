@@ -23,11 +23,12 @@ Flowly is a routine timer for Android. It walks you through a routine one step a
 | Area | What it does |
 |------|--------------|
 | **Runner** | Shows a countdown ring per step, a "Next up" line, time left in the routine and a live "Ends at" time. Controls: Pause/Resume, Done, Skip, ±1 min, and reordering the remaining steps for this run. |
-| **Auto-next / overtime** | Steps with Auto-next on move to the next step when their time runs out. Steps with it off (the default) keep counting up in red until you tap Done, and a voice says "time's up". |
+| **Auto-next / overtime** | Steps with Auto-next on move to the next step when their time runs out. Steps with it off (the default) keep counting up in red until you tap Done. A voice says "time's up" and a heads-up notification appears, then both repeat every 5 minutes of overtime (not while paused). |
+| **Rain sounds** | Optional rain loop while a routine runs (Settings → Rain sounds). It pauses and resumes with the run and stops when it ends. |
 | **Background timer** | A foreground-service notification with Pause/Resume, Done and Skip buttons. A tap while the app is dead is applied when the app reopens. |
 | **Short version** | "Start short version…" lets you choose which steps to run this time. Steps marked "Skip on busy days" start unticked. |
 | **Today plan** | Lists today's scheduled routines with their start and end times and whether each is done. Routines with no schedule appear under "Anytime". |
-| **Reminders** | Reminders every day, on weekdays or on weekends, as a notification or an optional full-screen alarm, through WorkManager and local notifications. A reminder asks you to confirm before the routine starts. |
+| **Reminders** | Reminders every day, on weekdays or on weekends, as a notification, through WorkManager and local notifications (the stored "alarm" flag is not used yet: no full-screen alarm). A reminder asks you to confirm before the routine starts. |
 | **History & stats** | Completed runs, total focus time, streak, and routines finished today. |
 | **Backup** | JSON export and validated import. An Android Auto Backup snapshot keeps your routines when you reinstall the app. |
 | **Owner routines seed** | The first launch adds a Morning Routine (07:10) and a Night Ritual (20:00), only once. |
@@ -163,3 +164,7 @@ The threat model and accepted risks are in [documentation/SECURITY.md](documenta
 ## License
 
 There is no license file yet. All rights reserved by the author.
+
+Bundled third-party assets:
+- Plus Jakarta Sans: SIL OFL 1.1, see `assets/fonts/OFL.txt`.
+- `assets/audio/rain.ogg`: public domain, no attribution required. Source: ["Rain (1).ogg"](https://commons.wikimedia.org/wiki/File:Rain_(1).ogg) by ezwa (PDSounds.org record 682, 2008, released by the author into the public domain; Commons templates `{{PD-author|ezwa}}` and `{{PD-pdsounds.org}}`). Edited for the app: seconds 8–38 kept, the last 3 s crossfaded into the start so it loops seamlessly, +19 dB with a limiter, re-encoded as mono Vorbis q4 (27 s, 235 KB).

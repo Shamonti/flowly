@@ -170,3 +170,31 @@ Checked on emulator-5554 (debug build):
 Not checked: whether the spoken alert is audible (emulator audio), Rearrange and ± on a device (widget tests only), Done from the notification while the app is killed, and a release build. Seen once: an ANR "executing service ForegroundService, waited 20781ms" while the emulator was CPU-starved; the service start path is unchanged, so this is likely a debug/emulator slow start, but that is unconfirmed. Recheck on a release build and a physical phone. Formatting also re-wrapped ~15 existing lines in `routine_list_screen.dart` (whitespace only).
 
 - 2026-12-06: Theme `error` set to Dribbble coral `#F2706B` (light and dark), so the runner's "Time's up" text and red overtime timer match the template. `flutter analyze` clean. Debug APK installed on emulator-5554 with data kept; colour not checked on screen yet.
+
+## 5-min overtime nag, rain sounds, select/long-press UX, security fixes, 2026-12-06
+
+- **5-min nag:** the time's-up alert key includes `overtime ~/ kOvertimeNagSecs`, so the voice, notification text and a new heads-up `ReminderScheduler.showNudge` re-fire every 5 min of overtime. Never while paused. The nudge is cancelled on step change.
+- **Stuck noise, root cause:** `_StartupScreen` built a new FutureBuilder future on every session change, which remounted a second RunnerScreen. Each remount took `_owner`, so pause and stop went to a per-screen player that never started.
+  - Fixed: `_StartupScreen` now watches only the active routine id.
+  - Fixed: audio moved to one app-level `noisePlayerProvider` driven from `FlowlyApp`, with commands serialised in order and `resume()` instead of reloading.
+  - Fixed: turning the setting off mid-run now stops the sound.
+  - Brown-noise generator removed. The player loads `assets/audio/rain.ogg`. The asset is public domain: Wikimedia Commons "Rain (1).ogg" by ezwa (PDSounds #682), no attribution needed.
+  - Edit: seconds 8–38 kept (the ends fade or swell), a 3 s end-to-start crossfade for a seamless loop, +19 dB with a limiter, mono Vorbis q4. Result: 27 s, 235 KB, −17 LUFS, steady per second. The 10 ms peaks across the loop point show no spike.
+  - Declared in `pubspec.yaml`. A test checks that the bundled path matches `AssetSource`. `flutter test` 97/97.
+  - Not heard on a device: none was connected.
+- **UX:**
+  - Editor: steps are now a `SliverReorderableList` in a `CustomScrollView`, so a drag auto-scrolls. The handle drags immediately, long-press anywhere still works, and drag start gives a haptic.
+  - Editor: step and reminder delete show an Undo SnackBar. Storage deletions are computed at Save from the loaded ids, so Undo needs no un-delete.
+  - Editor: Save is guarded against double taps and taps during loading, with a try/catch and error SnackBar. A "Discard changes?" PopScope guards back. `mounted` checks were added after the dialogs.
+  - Runner: back on the summary or start prompt leaves without a dialog, and a guard stops the dialog opening twice. Header "Skip this step" uses the Undo path. The last step's "Finish" is relabelled "Skip & finish", because it records a skip and Done is the real finish.
+  - Runner: Rearrange handle and haptic. Mood and `NeuSegmented` give a haptic on selection.
+  - Routine list: the card ripple uses the card shape. `_openEditor` uses the container, not a disposed ref.
+  - Reminder tap while another routine runs: it opens the running one.
+  - Settings: delete-all and import invalidate `activeSchedulesProvider`. The delete-all dialog scrolls and has a try/catch.
+- **Security:**
+  - Delete-all now removes `files/backup/` (the snapshot plus `.tmp` and `.failed.json`) and `flowly-export-*.json` in the cache. Before this, a plaintext copy stayed behind and `restoreSnapshotIfEmpty` could bring the data back.
+  - `geolocator` and `app_links` were removed. The release merged manifest has no location entries.
+  - The remaining risks are documented in SECURITY.md "Known Risks", not fixed: debug signing, the owner seed, `com.example`, size caps, Hive, tracked junk.
+- **Tests:** +3 and 1 replaced (5-min nag and no nag while paused; back on the summary; rain player ordering; delete-all wipes the snapshot). Existing widget tests were extended (resume doesn't remount, double-tap Save, delete + Undo + discard). `flutter analyze` clean, `flutter test` 96/96, `flutter build apk --release` OK.
+
+Not checked on a device: rain playback (no device connected), the nudge sound, drag auto-scroll and haptics, and delete-all followed by relaunch. Run the new TESTING.md checklist items on emulator-5554 or a phone. `stepsCompleted` still counts all steps, skipped ones included (the History "N steps" label); left as is.

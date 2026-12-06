@@ -16,13 +16,17 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
   String _color = _colors.first.value;
   String _icon = _icons.first.value;
   final _steps = <_StepDraft>[];
-  final _deletedStepIds = <String>{};
   final _schedules = <_ScheduleDraft>[];
-  final _deletedScheduleIds = <String>{};
+  // What was stored when the editor opened; Save deletes whatever of it the
+  // draft no longer has.
+  final _initialStepIds = <String>{};
+  final _initialScheduleIds = <String>{};
   // shortcut: images picked then abandoned by leaving without Save stay on
   // disk until delete-all; sweep media/ for unreferenced files if it matters.
-  final _orphanImages = <String>{};
+  final _seenImages = <String>{};
   var _loading = true;
+  var _saving = false;
+  var _dirty = false;
 
   @override
   void initState() {
@@ -45,6 +49,9 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
           .listByRoutine(routine.id);
       _steps.addAll(steps.map(_StepDraft.fromStep));
       _schedules.addAll(schedules.map(_ScheduleDraft.fromSchedule));
+      _initialStepIds.addAll(steps.map((s) => s.id));
+      _initialScheduleIds.addAll(schedules.map((s) => s.id));
+      _seenImages.addAll(steps.map((s) => s.imagePath).nonNulls);
     }
     if (mounted) setState(() => _loading = false);
   }
@@ -55,127 +62,206 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
     super.dispose();
   }
 
+  /// Discard prompt for back with unsaved edits.
+  Future<void> _confirmDiscard() async {
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Discard changes?'),
+        content: const Text('Your edits to this routine are not saved.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Keep editing'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    if (discard == true && mounted) {
+      _dirty = false;
+      Navigator.of(context).pop();
+    }
+  }
+
+  /// setState that also marks the draft as edited.
+  void _edit(VoidCallback change) {
+    _dirty = true;
+    setState(change);
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.routine == null ? 'Create routine' : 'Edit routine'),
-        actions: [TextButton(onPressed: _save, child: const Text('Save'))],
-      ),
-      body: SafeArea(
-        child: _loading
-            ? const Center(child: CircularProgressIndicator())
-            : Form(
-                key: _formKey,
-                child: ListView(
-                  padding: const EdgeInsets.all(20),
-                  children: [
-                    TextFormField(
-                      controller: _nameController,
-                      decoration: const InputDecoration(labelText: 'Name'),
-                      validator: (value) =>
-                          value == null || value.trim().isEmpty
-                          ? 'Name required'
-                          : null,
-                    ),
-                    const SizedBox(height: 16),
-                    DropdownButtonFormField<String>(
-                      initialValue: _color,
-                      decoration: const InputDecoration(labelText: 'Color'),
-                      items: _colors
-                          .map(
-                            (color) => DropdownMenuItem(
-                              value: color.value,
-                              child: Text(color.label),
+    return PopScope(
+      canPop: !_dirty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _confirmDiscard();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(
+            widget.routine == null ? 'Create routine' : 'Edit routine',
+          ),
+          actions: [
+            TextButton(
+              onPressed: _loading || _saving ? null : _save,
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+        body: SafeArea(
+          child: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : Form(
+                  key: _formKey,
+                  onChanged: () {
+                    if (!_dirty) setState(() => _dirty = true);
+                  },
+                  // Slivers, so dragging a step can auto-scroll a long list.
+                  child: CustomScrollView(
+                    slivers: [
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+                        sliver: SliverList.list(
+                          children: [
+                            TextFormField(
+                              controller: _nameController,
+                              decoration: const InputDecoration(
+                                labelText: 'Name',
+                              ),
+                              validator: (value) =>
+                                  value == null || value.trim().isEmpty
+                                  ? 'Name required'
+                                  : null,
                             ),
-                          )
-                          .toList(),
-                      onChanged: (value) =>
-                          setState(() => _color = value ?? _color),
-                    ),
-                    const SizedBox(height: 16),
-                    DropdownButtonFormField<String>(
-                      initialValue: _icon,
-                      decoration: const InputDecoration(labelText: 'Icon'),
-                      items: _icons
-                          .map(
-                            (icon) => DropdownMenuItem(
-                              value: icon.value,
-                              child: Text(icon.label),
+                            const SizedBox(height: 16),
+                            DropdownButtonFormField<String>(
+                              initialValue: _color,
+                              decoration: const InputDecoration(
+                                labelText: 'Color',
+                              ),
+                              items: _colors
+                                  .map(
+                                    (color) => DropdownMenuItem(
+                                      value: color.value,
+                                      child: Text(color.label),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (value) =>
+                                  _edit(() => _color = value ?? _color),
                             ),
-                          )
-                          .toList(),
-                      onChanged: (value) =>
-                          setState(() => _icon = value ?? _icon),
-                    ),
-                    const SizedBox(height: 24),
-                    Row(
-                      children: [
-                        Text(
-                          'Steps',
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                        const Spacer(),
-                        TextButton.icon(
-                          onPressed: () => _editStep(),
-                          icon: const Icon(Icons.add),
-                          label: const Text('Add step'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    if (_steps.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 24),
-                        child: Text('No steps yet. Add one when ready.'),
-                      )
-                    else
-                      ReorderableListView.builder(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemBuilder: (context, index) => _StepTile(
-                          key: ValueKey(_steps[index].id),
-                          step: _steps[index],
-                          onEdit: () => _editStep(index),
-                          onDelete: () => _deleteStep(index),
-                        ),
-                        itemCount: _steps.length,
-                        onReorderItem: _reorderStep,
-                      ),
-                    const SizedBox(height: 24),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Reminders',
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                        ),
-                        TextButton.icon(
-                          onPressed: () => _editSchedule(),
-                          icon: const Icon(Icons.add),
-                          label: const Text('Add reminder'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    if (_schedules.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 24),
-                        child: Text('No reminders.'),
-                      )
-                    else
-                      ..._schedules.indexed.map(
-                        (item) => _ScheduleTile(
-                          schedule: item.$2,
-                          onEdit: () => _editSchedule(item.$1),
-                          onDelete: () => _deleteSchedule(item.$1),
+                            const SizedBox(height: 16),
+                            DropdownButtonFormField<String>(
+                              initialValue: _icon,
+                              decoration: const InputDecoration(
+                                labelText: 'Icon',
+                              ),
+                              items: _icons
+                                  .map(
+                                    (icon) => DropdownMenuItem(
+                                      value: icon.value,
+                                      child: Text(icon.label),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (value) =>
+                                  _edit(() => _icon = value ?? _icon),
+                            ),
+                            const SizedBox(height: 24),
+                            Row(
+                              children: [
+                                Text(
+                                  'Steps',
+                                  style: Theme.of(context).textTheme.titleLarge,
+                                ),
+                                const Spacer(),
+                                TextButton.icon(
+                                  onPressed: () => _editStep(),
+                                  icon: const Icon(Icons.add),
+                                  label: const Text('Add step'),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            if (_steps.isEmpty)
+                              const Padding(
+                                padding: EdgeInsets.symmetric(vertical: 24),
+                                child: Text(
+                                  'No steps yet. Add one when ready.',
+                                ),
+                              ),
+                          ],
                         ),
                       ),
-                  ],
+                      SliverPadding(
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        sliver: SliverReorderableList(
+                          itemCount: _steps.length,
+                          onReorderStart: (_) =>
+                              HapticFeedback.selectionClick(),
+                          onReorderItem: _reorderStep,
+                          // Long-press anywhere on the row, or drag the handle.
+                          itemBuilder: (context, index) =>
+                              ReorderableDelayedDragStartListener(
+                                key: ValueKey(_steps[index].id),
+                                index: index,
+                                child: _StepTile(
+                                  index: index,
+                                  step: _steps[index],
+                                  onEdit: () => _editStep(index),
+                                  onDelete: () => _deleteStep(index),
+                                ),
+                              ),
+                        ),
+                      ),
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                        sliver: SliverList.list(
+                          children: [
+                            const SizedBox(height: 24),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Reminders',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleLarge,
+                                  ),
+                                ),
+                                TextButton.icon(
+                                  onPressed: () => _editSchedule(),
+                                  icon: const Icon(Icons.add),
+                                  label: const Text('Add reminder'),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            if (_schedules.isEmpty)
+                              const Padding(
+                                padding: EdgeInsets.symmetric(vertical: 24),
+                                child: Text('No reminders.'),
+                              )
+                            else
+                              ..._schedules.indexed.map(
+                                (item) => _ScheduleTile(
+                                  schedule: item.$2,
+                                  onEdit: () => _editSchedule(item.$1),
+                                  onDelete: () => _deleteSchedule(item.$1),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
+        ),
       ),
     );
   }
@@ -193,12 +279,9 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
       context: context,
       builder: (context) => _StepDialog(step: existing, store: store),
     );
-    if (result == null) return;
-    final oldImage = existing?.imagePath;
-    if (oldImage != null && oldImage != result.imagePath) {
-      _orphanImages.add(oldImage);
-    }
-    setState(() {
+    if (result == null || !mounted) return;
+    if (result.imagePath != null) _seenImages.add(result.imagePath!);
+    _edit(() {
       if (index == null) {
         _steps.add(result);
       } else {
@@ -207,15 +290,17 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
     });
   }
 
+  /// Removes from the draft and offers Undo (nothing is saved until Save).
   void _deleteStep(int index) {
-    final removed = _steps.removeAt(index);
-    if (!removed.isNew) _deletedStepIds.add(removed.id);
-    if (removed.imagePath != null) _orphanImages.add(removed.imagePath!);
-    setState(() {});
+    final removed = _steps[index];
+    _edit(() => _steps.removeAt(index));
+    _showUndo('Step deleted', () {
+      _edit(() => _steps.insert(index.clamp(0, _steps.length), removed));
+    });
   }
 
   void _reorderStep(int oldIndex, int newIndex) {
-    setState(() {
+    _edit(() {
       final step = _steps.removeAt(oldIndex);
       _steps.insert(newIndex, step);
     });
@@ -227,8 +312,8 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
       context: context,
       builder: (context) => _ScheduleDialog(schedule: existing),
     );
-    if (result == null) return;
-    setState(() {
+    if (result == null || !mounted) return;
+    _edit(() {
       if (index == null) {
         _schedules.add(result);
       } else {
@@ -238,13 +323,66 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
   }
 
   void _deleteSchedule(int index) {
-    final removed = _schedules.removeAt(index);
-    if (!removed.isNew) _deletedScheduleIds.add(removed.id);
-    setState(() {});
+    final removed = _schedules[index];
+    _edit(() => _schedules.removeAt(index));
+    _showUndo('Reminder deleted', () {
+      _edit(
+        () => _schedules.insert(index.clamp(0, _schedules.length), removed),
+      );
+    });
+  }
+
+  void _showUndo(String message, VoidCallback undo) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 4),
+          persist: false,
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () {
+              if (mounted) undo();
+            },
+          ),
+        ),
+      );
   }
 
   Future<void> _save() async {
+    // Ignore taps while loading (no form yet) or while a save is running:
+    // a second save of a new routine would create a duplicate.
+    if (_loading || _saving) return;
     if (!_formKey.currentState!.validate()) return;
+    setState(() => _saving = true);
+    try {
+      await _persist();
+      _dirty = false;
+      if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not save. Please try again.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _persist() async {
+    // Deleted steps/reminders are only known once the draft is final, so
+    // Undo in the editor never has to un-delete anything stored.
+    final deletedStepIds = _initialStepIds.difference({
+      for (final s in _steps) s.id,
+    });
+    final deletedScheduleIds = _initialScheduleIds.difference({
+      for (final s in _schedules) s.id,
+    });
+    final orphanImages = _seenImages.difference({
+      for (final s in _steps) ?s.imagePath,
+    });
     final now = DateTime.now().toUtc();
     final existing = widget.routine;
     final routineId = existing?.id ?? _newId('routine');
@@ -261,7 +399,7 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
     final stepRepository = ref.read(stepRepositoryProvider);
     final scheduleRepository = ref.read(scheduleRepositoryProvider);
     await routineRepository.save(routine);
-    for (final id in _deletedStepIds) {
+    for (final id in deletedStepIds) {
       await stepRepository.delete(id);
     }
     for (var index = 0; index < _steps.length; index++) {
@@ -282,17 +420,17 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
         ),
       );
     }
-    if (_orphanImages.isNotEmpty) {
+    if (orphanImages.isNotEmpty) {
       try {
         final store = await ref.read(mediaStoreProvider.future);
-        for (final path in _orphanImages) {
+        for (final path in orphanImages) {
           await store.delete(path);
         }
       } catch (_) {
         // Best effort: an orphaned image is harmless, losing the save isn't.
       }
     }
-    for (final id in _deletedScheduleIds) {
+    for (final id in deletedScheduleIds) {
       await scheduleRepository.delete(id);
       await ReminderScheduler.cancel(id);
     }
@@ -311,18 +449,18 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
     ref
       ..invalidate(routinesProvider)
       ..invalidate(routineStepsProvider(routineId));
-    if (mounted) Navigator.of(context).pop();
   }
 }
 
 class _StepTile extends StatelessWidget {
   const _StepTile({
-    required super.key,
+    required this.index,
     required this.step,
     required this.onEdit,
     required this.onDelete,
   });
 
+  final int index;
   final _StepDraft step;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
@@ -342,7 +480,13 @@ class _StepTile extends StatelessWidget {
       child: Card(
         child: ListTile(
           contentPadding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
-          leading: const Icon(Icons.drag_handle),
+          leading: ReorderableDragStartListener(
+            index: index,
+            child: const Tooltip(
+              message: 'Drag to reorder',
+              child: Icon(Icons.drag_handle),
+            ),
+          ),
           title: Text(step.title, maxLines: 2, overflow: TextOverflow.ellipsis),
           subtitle: Text(
             hasNotes ? '$tags\n${step.notes}' : tags,

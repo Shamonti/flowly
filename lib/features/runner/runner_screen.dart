@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -11,15 +12,18 @@ import '../../core/widgets/soft_widgets.dart';
 import '../../data/models/routine_step.dart';
 import '../../data/repositories/providers.dart';
 import '../../services/media_store.dart';
-import '../../services/noise_player.dart';
 import '../../services/voice_guide.dart';
 import '../settings/settings_controller.dart';
 import '../../services/runner_foreground_service.dart';
 import '../../services/runner_notification_actions.dart';
+import '../../services/schedule_reminder_service.dart';
 import 'runner_models.dart';
 import 'session_controller.dart';
 
 bool get _isAndroid => !kIsWeb && Platform.isAndroid;
+
+/// A step left running past its time is re-alerted this often.
+const kOvertimeNagSecs = 5 * 60;
 
 class RunnerScreen extends ConsumerStatefulWidget {
   const RunnerScreen({
@@ -44,7 +48,6 @@ class RunnerScreen extends ConsumerStatefulWidget {
 class _RunnerScreenState extends ConsumerState<RunnerScreen> {
   Timer? _ticker;
   var _missingSteps = false;
-  final _noise = NoisePlayer();
   VoiceGuide? _voice;
 
   /// Set while the breathing warm-up plays; the run starts after it.
@@ -87,7 +90,6 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
   void dispose() {
     if (_isOwner) _owner = null;
     _ticker?.cancel();
-    unawaited(_noise.stop());
     unawaited(_voice?.stop());
     FlutterForegroundTask.removeTaskDataCallback(_onTaskData);
     super.dispose();
@@ -158,45 +160,52 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
         !session.isTimeUpAt(ref.read(clockProvider).now())) {
       return;
     }
+    // The last part moves every 5 min of overtime, so the alert repeats
+    // until Done/Skip (paused runs never get here).
     final key =
         '${session.startedAtMs}:${session.currentIndex}:'
-        '${session.currentStep.durationSecs}';
+        '${session.currentStep.durationSecs}:'
+        '${session.overtimeSecsAt(ref.read(clockProvider).now()) ~/ kOvertimeNagSecs}';
     if (key == _alertedKey) return;
     _alertedKey = key;
     _alertTimeUp(session);
   }
 
-  /// Spoken alert (follows the mute setting) plus "time's up" in the
-  /// notification text. Also what "Notify again" calls.
+  /// Spoken alert (follows the mute setting), "time's up" in the timer
+  /// notification, and a heads-up nudge that sounds even when muted. Also
+  /// what "Notify again" calls.
   void _alertTimeUp(RunnerSession session) {
     final voice = ref.read(voiceGuideProvider);
     _voice = voice;
     unawaited(voice.timeUp(session.currentStep));
     unawaited(_syncForegroundService(session, session));
+    final overMins =
+        session.overtimeSecsAt(ref.read(clockProvider).now()) ~/ 60;
+    unawaited(
+      ReminderScheduler.showNudge(
+        widget.routineName,
+        overMins == 0
+            ? "${session.currentStep.title} · time's up"
+            : '${session.currentStep.title} · $overMins min over',
+      ),
+    );
   }
 
-  /// Voice on each new step; background noise follows running/paused.
+  /// Voice on each new step; the overtime nudge goes once the step changes.
   void _onSessionAudio(RunnerSession? previous, RunnerSession? next) {
     if (!_isOwner) return;
-    if (next == null || next.phase == RunnerPhase.completed) {
-      unawaited(_noise.stop());
-      return;
-    }
     final newStep =
+        next == null ||
         previous == null ||
+        next.phase == RunnerPhase.completed ||
         previous.phase == RunnerPhase.completed ||
         previous.currentIndex != next.currentIndex;
-    if (newStep && next.phase == RunnerPhase.running) {
+    if (!newStep) return;
+    unawaited(ReminderScheduler.cancelNudge());
+    if (next != null && next.phase == RunnerPhase.running) {
       final voice = ref.read(voiceGuideProvider);
       _voice = voice;
       unawaited(voice.announce(next.currentStep));
-    }
-    if (!ref.read(backgroundNoiseProvider)) return;
-    if (next.phase == RunnerPhase.running &&
-        previous?.phase != RunnerPhase.running) {
-      unawaited(_noise.start());
-    } else if (next.phase == RunnerPhase.paused) {
-      unawaited(_noise.pause());
     }
   }
 
@@ -248,7 +257,18 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
     );
   }
 
+  /// Set while the end-session dialog is up (X button and back both open it).
+  var _exiting = false;
+
   Future<void> _confirmExit() async {
+    final session = ref.read(sessionControllerProvider);
+    if (session == null || session.phase == RunnerPhase.completed) {
+      // Nothing to lose: not started yet, or already saved to history.
+      _leave();
+      return;
+    }
+    if (_exiting) return;
+    _exiting = true;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -266,7 +286,8 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
         ],
       ),
     );
-    if (confirmed != true) return;
+    _exiting = false;
+    if (confirmed != true || !mounted) return;
     ref.read(sessionControllerProvider.notifier).reset();
     _leave();
   }
@@ -287,7 +308,7 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
     final session = ref.watch(sessionControllerProvider);
 
     return PopScope(
-      canPop: false,
+      canPop: session == null || session.phase == RunnerPhase.completed,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _confirmExit();
       },
@@ -305,7 +326,7 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
                 onSkip:
                     session == null || session.phase == RunnerPhase.completed
                     ? null
-                    : ref.read(sessionControllerProvider.notifier).skip,
+                    : () => skipWithUndo(context, ref),
               ),
               Expanded(child: _content(session)),
             ],
@@ -488,21 +509,7 @@ class _RunnerBody extends ConsumerWidget {
       300.0,
     );
 
-    void skip() {
-      notifier.skip();
-      if (!notifier.canUndoSkip) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: const Text('Step skipped'),
-            duration: const Duration(seconds: 4),
-            // Snackbars with an action stay up by default; Undo is short-lived.
-            persist: false,
-            action: SnackBarAction(label: 'Undo', onPressed: notifier.undoSkip),
-          ),
-        );
-    }
+    void skip() => skipWithUndo(context, ref);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
@@ -724,7 +731,10 @@ class _RunnerBody extends ConsumerWidget {
                   onPressed: skip,
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
-                    child: Text(session.isLastStep ? 'Finish' : 'Skip step'),
+                    // It records the step as skipped; Done is the finish.
+                    child: Text(
+                      session.isLastStep ? 'Skip & finish' : 'Skip step',
+                    ),
                   ),
                 ),
               ),
@@ -734,6 +744,25 @@ class _RunnerBody extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// Skips the current step and offers Undo; the body button and the header
+/// menu both use it so the two skips behave the same.
+void skipWithUndo(BuildContext context, WidgetRef ref) {
+  final notifier = ref.read(sessionControllerProvider.notifier);
+  notifier.skip();
+  if (!notifier.canUndoSkip) return;
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: const Text('Step skipped'),
+        duration: const Duration(seconds: 4),
+        // Snackbars with an action stay up by default; Undo is short-lived.
+        persist: false,
+        action: SnackBarAction(label: 'Undo', onPressed: notifier.undoSkip),
+      ),
+    );
 }
 
 final _rowButton = ButtonStyle(
@@ -828,12 +857,17 @@ class _RearrangeSheetState extends State<_RearrangeSheet> {
               child: ReorderableListView.builder(
                 shrinkWrap: true,
                 itemCount: _steps.length,
+                onReorderStart: (_) => HapticFeedback.selectionClick(),
                 onReorderItem: (oldIndex, newIndex) => setState(() {
                   _steps.insert(newIndex, _steps.removeAt(oldIndex));
                 }),
+                // The handle drags at once; long-press anywhere still works.
                 itemBuilder: (context, index) => ListTile(
                   key: ValueKey(_steps[index].stepId),
-                  leading: const Icon(Icons.drag_handle),
+                  leading: ReorderableDragStartListener(
+                    index: index,
+                    child: const Icon(Icons.drag_handle),
+                  ),
                   title: Text(_steps[index].title),
                   subtitle: Text(_shortDuration(_steps[index].durationSecs)),
                 ),
@@ -961,6 +995,7 @@ class _CompletedViewState extends ConsumerState<_CompletedView> {
                         label: _moodLabels[i],
                         child: InkResponse(
                           onTap: () {
+                            HapticFeedback.selectionClick();
                             setState(() => _mood = i + 1);
                             notifier.setMood(i + 1);
                           },

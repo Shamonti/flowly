@@ -9,6 +9,7 @@ import 'package:flowly/data/repositories/settings_repository.dart';
 import 'package:flowly/data/repositories/step_repository.dart';
 import 'package:flowly/features/runner/runner_models.dart';
 import 'package:flowly/features/runner/runner_screen.dart';
+import 'package:flowly/services/voice_guide.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -74,6 +75,19 @@ class _MemoryHistoryRepository implements HistoryRepository {
       entries.removeWhere((e) => e.id == id);
 }
 
+class _CountingVoice implements VoiceGuide {
+  var timeUps = 0;
+
+  @override
+  Future<void> announce(RunnerStep step) async {}
+
+  @override
+  Future<void> timeUp(RunnerStep step) async => timeUps++;
+
+  @override
+  Future<void> stop() async {}
+}
+
 void main() {
   final steps = [
     const RoutineStep(
@@ -102,12 +116,20 @@ void main() {
     Map<String, bool> flags = const {},
     List<RoutineStep>? stepsOverride,
     Clock? clock,
+    VoiceGuide? voice,
+    bool pushed = false,
   }) async {
     history = _MemoryHistoryRepository();
+    final runner = RunnerScreen(
+      routineId: 'routine-1',
+      routineName: 'Morning',
+      onlyStepIds: onlyStepIds,
+    );
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           if (clock != null) clockProvider.overrideWithValue(clock),
+          if (voice != null) voiceGuideProvider.overrideWithValue(voice),
           stepRepositoryProvider.overrideWithValue(
             _FakeStepRepository(stepsOverride ?? steps),
           ),
@@ -121,14 +143,22 @@ void main() {
         ],
         child: MaterialApp(
           theme: AppTheme.light,
-          home: RunnerScreen(
-            routineId: 'routine-1',
-            routineName: 'Morning',
-            onlyStepIds: onlyStepIds,
-          ),
+          home: pushed
+              ? Builder(
+                  builder: (context) => TextButton(
+                    onPressed: () => Navigator.of(context)
+                        .push(MaterialPageRoute<void>(builder: (_) => runner)),
+                    child: const Text('open'),
+                  ),
+                )
+              : runner,
         ),
       ),
     );
+    if (pushed) {
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+    }
     // Flush the post-frame callback that starts the session (async step load).
     await tester.pump();
     await tester.pump();
@@ -245,6 +275,55 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('time up repeats every 5 minutes of overtime, not when paused', (
+    tester,
+  ) async {
+    final clock = _TestClock(DateTime(2026, 1, 1, 9));
+    final voice = _CountingVoice();
+    await pumpRunner(tester, clock: clock, voice: voice);
+
+    Future<void> advance(int secs) async {
+      clock.current = clock.current.add(Duration(seconds: secs));
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    await advance(61); // 1 s over
+    expect(voice.timeUps, 1);
+    await advance(200); // 3 min over: same window
+    expect(voice.timeUps, 1);
+    await advance(100); // 5 min over
+    expect(voice.timeUps, 2);
+
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Pause'));
+    await tester.pump();
+    await advance(400); // paused: overtime frozen, no nag
+    expect(voice.timeUps, 2);
+
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Resume'));
+    await tester.pump();
+    await advance(300); // 10 min over after resume
+    expect(voice.timeUps, 3);
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+    await tester.pump();
+    await advance(5); // next step, still in time
+    expect(voice.timeUps, 3);
+  });
+
+  testWidgets('back on the summary leaves without the end-session dialog', (
+    tester,
+  ) async {
+    await pumpRunner(tester, stepsOverride: [steps.first], pushed: true);
+    await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+    await tester.pumpAndSettle();
+    expect(find.text('Routine complete'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('End session?'), findsNothing);
+    expect(find.byType(RunnerScreen), findsNothing);
+  });
+
   testWidgets('the time chip adds and removes a minute', (tester) async {
     await pumpRunner(tester, clock: _TestClock(DateTime(2026, 1, 1, 9)));
     expect(find.text('1m'), findsOneWidget);
@@ -295,7 +374,7 @@ void main() {
     await pumpRunner(tester);
     await tester.tap(find.widgetWithText(OutlinedButton, 'Skip step'));
     await tester.pump();
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Finish'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Skip & finish'));
     await tester.pumpAndSettle();
 
     expect(find.text('Routine complete'), findsOneWidget);

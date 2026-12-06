@@ -35,7 +35,7 @@ Out of scope for the MVP:
 - **No silent overwrite:** Imports create new routine, step, and schedule IDs. Existing data is not overwritten.
 - **Rollback on failed import:** If an import write fails after partial creation, newly created records and media are removed.
 - **Destructive confirmations:** Routine delete, session end, and delete-all require explicit confirmation. Delete-all requires typing `DELETE`.
-- **Delete-all coverage:** Delete-all stops the foreground timer service, clears pending notification actions, resets the in-memory session, then removes routines, steps, schedules, history, active session state, reminders, and imported media. Settings and the encryption key remain.
+- **Delete-all coverage:** Delete-all stops the foreground timer service, clears pending notification actions, resets the in-memory session, then removes routines, steps, schedules, history, active session state, reminders, imported media, the plaintext Auto Backup snapshot folder (`files/backup/`, including `.tmp` and `.failed.json`), and `flowly-export-*.json` files left in the cache (`DeleteAllService.deleteLocalFiles`). Removing the snapshot matters: otherwise `restoreSnapshotIfEmpty` re-imports everything on the next launch. The cloud copy of the snapshot is replaced at Android's next backup pass. Settings and the encryption key remain.
 - **Android Auto Backup limited to one file:** `allowBackup="true"` with `res/xml/backup_rules.xml` (Android 11 and lower) and `res/xml/data_extraction_rules.xml` (Android 12+). Both include only `files/backup/flowly-routines.json`, so nothing else is backed up. That file is a plain-JSON routines snapshot (routines, steps, schedules, media; no history or settings) written by `BackupService.writeSnapshot()` whenever the app is hidden. The encrypted Hive boxes and the `flutter_secure_storage` key are never backed up: the Keystore key cannot leave the device, so restored boxes would be unreadable.
   - **Accepted risk:** the snapshot is plaintext in app-private storage and in the user's Google account backup. Google end-to-end encrypts device backups only when the phone has a screen lock.
   - **Restore safety:** on launch, `restoreSnapshotIfEmpty()` passes the snapshot through the same `validateImport()` as a user import. It runs only when no routines exist. A file that fails validation is kept as `flowly-routines.failed.json` and never imported.
@@ -48,12 +48,23 @@ Out of scope for the MVP:
 
 - `POST_NOTIFICATIONS` is used for routine reminders and active timer controls.
 - `FOREGROUND_SERVICE_SPECIAL_USE` is used to keep active routine timers visible and controllable while the app is backgrounded.
-- The MVP does not request network, contacts, calendar, account, payment, or location permissions.
+- The MVP does not request network, contacts, calendar, account, payment, or location permissions. The unused `geolocator` and `app_links` packages were removed (2026-12-06), so their manifest entries no longer merge in.
+
+## Known Risks (reviewed 2026-12-06, not yet fixed)
+
+- **High: release builds are signed with the debug key** (`android/app/build.gradle.kts` `signingConfig = signingConfigs.getByName("debug")`). Add a `key.properties`-based release config before distributing an APK.
+- **High: owner's personal routines ship in every install.** `lib/services/owner_routines_seed.dart` seeds named routines with exact times and religious-practice steps on first launch. `docs/reference/routinery-screenshots/` (tracked in git) shows real routine data. Fine for a personal build; gate or remove it before sharing the APK or repo.
+- **Medium: application id is `com.example.flowly`.** Play rejects it, and it can collide with other test apps.
+- **Medium: size caps disagree.** One media file may be 5MB, but an import is capped at 2MB, so an export with a large image can't be re-imported. The snapshot silently drops all media when over 2MB.
+- **Medium: Hive 2.x / hive_flutter 1.x are unmaintained.** Consider `hive_ce`.
+- **Low: `HiveBootstrap().init()` in `main.dart` has no error handling.** A lost secure-storage key can crash launch.
+- **Low: tracked files that shouldn't be in git:** `_adb_out.txt` and `android/build/reports/`. The root `.gitignore` has no `android/build/` or `.env*` entry.
+- **Accepted:** the Auto Backup snapshot and export files are plaintext JSON.
 
 ## Manual Security Checks
 
 - Try importing invalid JSON, oversized JSON, unsupported schema versions, and media paths with `../`.
 - Confirm import preview appears before write.
 - Confirm routine delete, session end, and delete-all require explicit confirmation.
-- Confirm delete-all removes routines, history, schedules, session state, and imported media.
+- Confirm delete-all removes routines, history, schedules, session state, and imported media, then force-stop and relaunch the app and confirm nothing is restored from the snapshot.
 - Confirm release builds do not log routine names, notes, media paths, or import payloads.

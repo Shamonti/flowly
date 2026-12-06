@@ -1,8 +1,10 @@
-import 'dart:typed_data';
+import 'dart:async';
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flowly/features/runner/runner_models.dart';
 import 'package:flowly/services/noise_player.dart';
 import 'package:flowly/services/voice_guide.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -22,16 +24,64 @@ void main() {
     expect(timeUpAnnouncementFor(step(45, isBreak: true)), "Break, time's up");
   });
 
-  test('brownNoiseWav writes a valid mono 16-bit PCM WAV', () {
-    final wav = brownNoiseWav(seconds: 1, sampleRate: 8000);
-    final data = ByteData.sublistView(wav);
-    expect(String.fromCharCodes(wav.sublist(0, 4)), 'RIFF');
-    expect(String.fromCharCodes(wav.sublist(8, 12)), 'WAVE');
-    expect(data.getUint16(22, Endian.little), 1);
-    expect(data.getUint32(24, Endian.little), 8000);
-    expect(data.getUint16(34, Endian.little), 16);
-    expect(data.getUint32(40, Endian.little), 16000);
-    expect(wav.length, 44 + 16000);
-    expect(data.getUint32(4, Endian.little), wav.length - 8);
+  test('the rain loop is bundled where AssetSource looks for it', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    // AssetSource prefixes "assets/"; a wrong path would fail silently.
+    final bytes = await rootBundle.load('assets/$kRainAsset');
+    expect(bytes.lengthInBytes, greaterThan(10000));
+    expect(String.fromCharCodes(bytes.buffer.asUint8List(0, 4)), 'OggS');
   });
+
+  test('rain player applies a quick burst in order, loading once', () async {
+    final fake = _FakePlayer();
+    final noise = NoisePlayer(create: () => fake);
+    unawaited(noise.setPlaying(true));
+    unawaited(noise.setPlaying(false));
+    unawaited(noise.setPlaying(true));
+    await noise.setPlaying(false);
+    expect(fake.calls, [
+      'loop',
+      'volume',
+      'play:$kRainAsset',
+      'pause',
+      'resume',
+      'pause',
+    ]);
+
+    await noise.stop();
+    expect(fake.calls.sublist(6), ['stop', 'dispose']);
+  });
+}
+
+class _FakePlayer extends Fake implements AudioPlayer {
+  final calls = <String>[];
+
+  @override
+  Future<void> setReleaseMode(ReleaseMode releaseMode) async =>
+      calls.add('loop');
+
+  @override
+  Future<void> setVolume(double volume) async => calls.add('volume');
+
+  @override
+  Future<void> play(
+    Source source, {
+    double? volume,
+    double? balance,
+    AudioContext? ctx,
+    Duration? position,
+    PlayerMode? mode,
+  }) async => calls.add('play:${(source as AssetSource).path}');
+
+  @override
+  Future<void> resume() async => calls.add('resume');
+
+  @override
+  Future<void> pause() async => calls.add('pause');
+
+  @override
+  Future<void> stop() async => calls.add('stop');
+
+  @override
+  Future<void> dispose() async => calls.add('dispose');
 }

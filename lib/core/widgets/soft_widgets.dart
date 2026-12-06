@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../theme/app_theme.dart';
 
@@ -512,7 +513,11 @@ class NeuSegmented<T> extends StatelessWidget {
                   selected: s.value == selected,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTap: () => onChanged(s.value),
+                    onTap: () {
+                      if (s.value == selected) return;
+                      HapticFeedback.selectionClick();
+                      onChanged(s.value);
+                    },
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 180),
                       height: 42,

@@ -72,7 +72,19 @@ Timer state uses `stepEndsAt` epoch milliseconds. The app does not rely on count
 
 **Auto-next and overtime (per step).** Each step has an `autoNext` flag (`RoutineStep` Hive field 10, backup key `autoNext`; defaults to `false`). Off, which is the default and matches Routinery, means that when a step's time runs out the timer keeps counting up in red (`+02:34`, "Time's up") until the user taps Done. On means the next step starts by itself. The routine-level "Auto-advance steps" switch (`Routine` Hive field 7) was removed. Old records and backups that still carry it read fine and it is ignored, so every existing step now counts up. `RunnerStep` copies the flag into the session. Wall-clock reconcile (ticks and kill/restore) fast-forwards only through steps with Auto-next and stops at the first one without it, which then waits in overtime. Pausing stores a signed `remainingSecs` (negative = overtime), so resume keeps counting from the same overtime and the recorded `secs` include it.
 
-**Time's-up alert.** The runner's 1 s ticker fires once per step (keyed by run start, step index and duration) when the step reaches zero. It speaks "<step>, time's up" through `VoiceGuide.timeUp` (silent when the voice is muted) and changes the timer notification text to "<step> · time's up". The "Notify again" chip repeats the alert. The alert lives in the UI isolate: if the app process is dead, nothing is spoken until it reopens.
+**Time's-up alert and 5-minute nag.** The runner's 1 s ticker fires the alert when the step reaches zero, then again every `kOvertimeNagSecs` (5 min) of overtime. The alert key is run start, step index, duration and `overtime ~/ 300`. Paused runs never fire it, and Done or Skip ends it because the index changes. Each alert does three things:
+- speaks "<step>, time's up" through `VoiceGuide.timeUp` (silent when the voice is muted);
+- changes the timer notification text to "<step> · time's up" (that channel is `onlyAlertOnce`, so it doesn't sound);
+- posts a heads-up nudge through `ReminderScheduler.showNudge` on the `flowly_reminders` channel. The nudge uses one fixed id, reads "time's up" or "N min over", is cancelled when the step changes, and times out after 4 min.
+
+The "Notify again" chip repeats the alert. The alert lives in the UI isolate. The foreground service keeps the process alive, but Doze can delay the timer, and if the process is dead nothing fires until it reopens.
+
+**Rain sounds.** `NoisePlayer` (`lib/services/noise_player.dart`) loops the bundled `assets/audio/rain.ogg` with `ReleaseMode.loop`.
+- There is one app-wide instance (`noisePlayerProvider`), driven from `FlowlyApp`.
+- `FlowlyApp` listens to the session and to the `settings.backgroundNoise` flag. It plays while the setting is on and a run is in progress, pauses otherwise, and stops when the run ends or is cleared.
+- Commands run in order through a `Future` chain, so a quick pause/resume burst always ends in the last state. The source is loaded once and later starts use `resume()`.
+- History: the earlier per-`RunnerScreen` brown-noise player got stuck. Two runner screens can be alive at once (pushed plus the startup screen), and the startup screen also remounted on every session change. Each new screen took over audio, so pause and stop went to a player that had never played.
+- `_StartupScreen` now rebuilds only when the active routine id changes.
 
 **In-run edits.** `adjustTime(±60)` changes the current step's duration and end time by the same amount, so the ring, "Ends at" and the recorded time stay consistent; shortening stops at zero time left. `rearrange(ids)` reorders only the steps after the current one, for this run only. Both are saved with the session, so they survive restore.
 

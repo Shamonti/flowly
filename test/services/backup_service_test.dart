@@ -8,6 +8,7 @@ import 'package:flowly/data/repositories/routine_repository.dart';
 import 'package:flowly/data/repositories/schedule_repository.dart';
 import 'package:flowly/data/repositories/step_repository.dart';
 import 'package:flowly/services/backup_service.dart';
+import 'package:flowly/services/delete_all_service.dart';
 import 'package:flowly/services/import_validator.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -304,6 +305,23 @@ void main() {
     });
 
     test('restore without a snapshot returns 0', () async {
+      expect(await serviceWith().restoreSnapshotIfEmpty(), 0);
+    });
+
+    test('delete-all files wipe the snapshot so nothing restores', () async {
+      final service = serviceWith(
+        routines: _MemoryRoutineRepository()..save(routine('r1', 'Evening')),
+      );
+      await service.writeSnapshot();
+      File('${snapshot().path}.tmp').writeAsStringSync('x');
+      final export = await service.writeExportFile({'a': 1});
+      final unrelated = File('${dir.path}/keep.json')..writeAsStringSync('k');
+
+      await DeleteAllService.deleteLocalFiles();
+
+      expect(Directory('${dir.path}/backup').existsSync(), isFalse);
+      expect(export.existsSync(), isFalse);
+      expect(unrelated.existsSync(), isTrue);
       expect(await serviceWith().restoreSnapshotIfEmpty(), 0);
     });
 

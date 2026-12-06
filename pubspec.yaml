@@ -47,9 +47,7 @@ dependencies:
   uuid: ^4.6.0
   path_provider: ^2.1.6
   audioplayers: ^6.8.1
-  app_links: ^7.2.2
   timezone: ^0.11.2
-  geolocator: ^14.0.1
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -73,6 +71,10 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  # Rain loop for "Rain sounds": public domain, source in README (License).
+  assets:
+    - assets/audio/rain.ogg
 
   # Bundled (offline-first): Plus Jakarta Sans, SIL OFL 1.1, see assets/fonts/OFL.txt.
   fonts:

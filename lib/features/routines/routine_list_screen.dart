@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/duration_input.dart';
@@ -1442,6 +1443,9 @@ class _RoutineCard extends ConsumerWidget {
     );
     return Card(
       child: InkWell(
+        // The card can't clip (it would cut its shadows), so the ripple is
+        // shaped to the card's rounded outline instead.
+        customBorder: theme.cardTheme.shape,
         onTap: () => _openEditor(context, ref, routine),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 4, 16),
@@ -1685,15 +1689,18 @@ Future<void> _openEditor(
   WidgetRef ref, [
   Routine? routine,
 ]) async {
+  // Read before the await: saving the first routine replaces the empty
+  // view that owns [ref], and a disposed ref throws.
+  final container = ProviderScope.containerOf(context, listen: false);
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => RoutineEditorScreen(routine: routine),
     ),
   );
-  ref
+  container
     ..invalidate(routinesProvider)
     ..invalidate(activeSchedulesProvider);
-  if (routine != null) ref.invalidate(routineStepsProvider(routine.id));
+  if (routine != null) container.invalidate(routineStepsProvider(routine.id));
 }
 
 Future<void> _confirmDelete(
