@@ -61,7 +61,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextFormField, 'Title'), title);
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Duration seconds'),
+      find.widgetWithText(TextFormField, 'Duration (m:ss)'),
       durationSecs,
     );
     await tester.tap(find.widgetWithText(FilledButton, 'Save'));

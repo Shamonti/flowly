@@ -1,4 +1,5 @@
 import 'dart:async' show unawaited;
+import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -19,6 +20,12 @@ final sessionControllerProvider =
 /// from counting ticks, so a missed tick (backgrounded app, killed process)
 /// can never desync the remaining time.
 class SessionController extends Notifier<RunnerSession?> {
+  /// Session as it was right before the last non-final skip; memory only.
+  RunnerSession? _beforeSkip;
+
+  /// History entry written by the most recent completion, for the mood pick.
+  String? lastHistoryId;
+
   @override
   RunnerSession? build() {
     final loaded = _repo.load();
@@ -36,54 +43,103 @@ class SessionController extends Notifier<RunnerSession?> {
   SessionRepository get _repo => ref.read(sessionRepositoryProvider);
   HistoryRepository get _history => ref.read(historyRepositoryProvider);
 
-  void start(String routineId, List<RunnerStep> steps) {
+  bool get canUndoSkip => _beforeSkip != null;
+
+  void start(String routineId, List<RunnerStep> steps, {bool autoNext = true}) {
     if (steps.isEmpty) return;
     final nowMs = _clock.now().millisecondsSinceEpoch;
-    final session = RunnerSession(
-      routineId: routineId,
-      steps: steps,
-      currentIndex: 0,
-      phase: RunnerPhase.running,
-      stepEndsAtMs: nowMs + steps.first.durationSecs * 1000,
-      remainingSecs: steps.first.durationSecs,
-      startedAtMs: nowMs,
+    _set(
+      RunnerSession(
+        routineId: routineId,
+        steps: steps,
+        currentIndex: 0,
+        phase: RunnerPhase.running,
+        stepEndsAtMs: nowMs + steps.first.durationSecs * 1000,
+        remainingSecs: steps.first.durationSecs,
+        startedAtMs: nowMs,
+        autoNext: autoNext,
+      ),
     );
-    state = session;
-    unawaited(_repo.save(session));
   }
 
   void pause() {
     final session = state;
     if (session == null || session.phase != RunnerPhase.running) return;
-    final paused = session.copyWith(
-      phase: RunnerPhase.paused,
-      remainingSecs: session.remainingSecsAt(_clock.now()),
+    _set(
+      session.copyWith(
+        phase: RunnerPhase.paused,
+        remainingSecs: session.remainingSecsAt(_clock.now()),
+      ),
     );
-    state = paused;
-    unawaited(_repo.save(paused));
   }
 
   void resume() {
     final session = state;
     if (session == null || session.phase != RunnerPhase.paused) return;
     final nowMs = _clock.now().millisecondsSinceEpoch;
-    final resumed = session.copyWith(
-      phase: RunnerPhase.running,
-      stepEndsAtMs: nowMs + session.remainingSecs * 1000,
+    _set(
+      session.copyWith(
+        phase: RunnerPhase.running,
+        stepEndsAtMs: nowMs + session.remainingSecs * 1000,
+      ),
     );
-    state = resumed;
-    unawaited(_repo.save(resumed));
   }
 
-  /// Advance to the next step (or finish) without waiting for the timer.
-  void skip() => _advance();
+  /// Leave the current step unfinished and move on (or finish).
+  void skip() {
+    final session = state;
+    if (session == null || session.phase == RunnerPhase.completed) return;
+    final undo = session.isLastStep
+        ? null
+        : session.copyWith(
+            remainingSecs: session.remainingSecsAt(_clock.now()),
+          );
+    _advance(StepStatus.skipped);
+    _beforeSkip = undo;
+  }
 
-  /// Same effect as [skip]: the current step is done, move on.
-  void markDone() => _advance();
+  /// The current step is done; move on (or finish).
+  void markDone() => _advance(StepStatus.done);
+
+  /// Restores the step that was just skipped, with the time it had left.
+  void undoSkip() {
+    final previous = _beforeSkip;
+    final session = state;
+    if (previous == null ||
+        session == null ||
+        session.phase == RunnerPhase.completed) {
+      return;
+    }
+    final restored = previous.phase == RunnerPhase.running
+        ? previous.copyWith(
+            stepEndsAtMs:
+                _clock.now().millisecondsSinceEpoch +
+                previous.remainingSecs * 1000,
+          )
+        : previous;
+    _set(restored);
+  }
 
   void reset() {
+    _beforeSkip = null;
     state = null;
     unawaited(_repo.clear());
+  }
+
+  /// Records a 1..5 mood on the run that just completed.
+  Future<void> setMood(int mood) async {
+    final id = lastHistoryId;
+    if (id == null || mood < 1 || mood > 5) return;
+    final entries = await _history.list();
+    for (final entry in entries) {
+      if (entry.id != id) continue;
+      final detail = entry.detailJson == null
+          ? <String, Object?>{}
+          : (jsonDecode(entry.detailJson!) as Map).cast<String, Object?>();
+      detail['mood'] = mood;
+      await _history.save(entry.copyWith(detailJson: jsonEncode(detail)));
+      return;
+    }
   }
 
   /// Call about once a second while running; only actually changes state
@@ -96,6 +152,7 @@ class SessionController extends Notifier<RunnerSession?> {
     if (session == null || session.phase != RunnerPhase.running) return;
     final reconciled = _reconcile(session, _clock.now());
     if (identical(reconciled, session)) return;
+    _beforeSkip = null;
     state = reconciled;
     if (reconciled.phase == RunnerPhase.completed) {
       unawaited(_recordCompletion(reconciled, _endedAt(reconciled)));
@@ -104,30 +161,50 @@ class SessionController extends Notifier<RunnerSession?> {
     }
   }
 
-  void _advance() {
+  /// Every user-visible change except skip clears the undo snapshot.
+  void _set(RunnerSession next) {
+    _beforeSkip = null;
+    state = next;
+    unawaited(_repo.save(next));
+  }
+
+  void _advance(StepStatus status) {
     final session = state;
-    if (session == null) return;
-    final nowMs = _clock.now().millisecondsSinceEpoch;
+    if (session == null || session.phase == RunnerPhase.completed) return;
+    final now = _clock.now();
+    final nowMs = now.millisecondsSinceEpoch;
+    final results = [
+      ...session.results,
+      StepResult(
+        stepId: session.currentStep.stepId,
+        title: session.currentStep.title,
+        status: status,
+        secs: session.stepElapsedSecsAt(now),
+      ),
+    ];
     if (session.isLastStep) {
       final completed = session.copyWith(
         phase: RunnerPhase.completed,
         remainingSecs: 0,
         stepEndsAtMs: nowMs,
+        results: results,
       );
+      _beforeSkip = null;
       state = completed;
-      unawaited(_recordCompletion(completed, _clock.now()));
+      unawaited(_recordCompletion(completed, now));
       return;
     }
     final nextIndex = session.currentIndex + 1;
     final nextStep = session.steps[nextIndex];
-    final advanced = session.copyWith(
-      currentIndex: nextIndex,
-      phase: RunnerPhase.running,
-      stepEndsAtMs: nowMs + nextStep.durationSecs * 1000,
-      remainingSecs: nextStep.durationSecs,
+    _set(
+      session.copyWith(
+        currentIndex: nextIndex,
+        phase: RunnerPhase.running,
+        stepEndsAtMs: nowMs + nextStep.durationSecs * 1000,
+        remainingSecs: nextStep.durationSecs,
+        results: results,
+      ),
     );
-    state = advanced;
-    unawaited(_repo.save(advanced));
   }
 
   Future<void> _recordCompletion(
@@ -135,14 +212,19 @@ class SessionController extends Notifier<RunnerSession?> {
     DateTime endedAt,
   ) async {
     final startedAt = DateTime.fromMillisecondsSinceEpoch(session.startedAtMs);
+    final id = 'history-${endedAt.microsecondsSinceEpoch}';
+    lastHistoryId = id;
     await _history.save(
       HistoryEntry(
-        id: 'history-${endedAt.microsecondsSinceEpoch}',
+        id: id,
         routineId: session.routineId,
         startedAt: startedAt,
         endedAt: endedAt,
         stepsCompleted: session.steps.length,
         totalTimeSecs: endedAt.difference(startedAt).inSeconds,
+        detailJson: jsonEncode({
+          'steps': session.results.map((r) => r.toJson()).toList(),
+        }),
       ),
     );
     await _repo.clear();
@@ -154,19 +236,33 @@ class SessionController extends Notifier<RunnerSession?> {
   /// Fast-forwards a running session past any steps whose wall-clock end
   /// already passed while the app wasn't ticking (killed/backgrounded).
   /// Paused/completed sessions need no reconciliation: their remaining
-  /// time was frozen, not wall-clock anchored.
+  /// time was frozen, not wall-clock anchored. With auto-advance off a
+  /// finished step just waits (overtime) for the user to tick it done.
   RunnerSession _reconcile(RunnerSession session, DateTime now) {
-    if (session.phase != RunnerPhase.running) return session;
+    if (session.phase != RunnerPhase.running || !session.autoNext) {
+      return session;
+    }
     final nowMs = now.millisecondsSinceEpoch;
     var index = session.currentIndex;
     var endsAt = session.stepEndsAtMs;
+    final results = [...session.results];
     while (nowMs >= endsAt) {
+      final step = session.steps[index];
+      results.add(
+        StepResult(
+          stepId: step.stepId,
+          title: step.title,
+          status: StepStatus.done,
+          secs: step.durationSecs,
+        ),
+      );
       if (index == session.steps.length - 1) {
         return session.copyWith(
           phase: RunnerPhase.completed,
           currentIndex: index,
           stepEndsAtMs: endsAt,
           remainingSecs: 0,
+          results: results,
         );
       }
       index++;
@@ -175,6 +271,10 @@ class SessionController extends Notifier<RunnerSession?> {
     if (index == session.currentIndex && endsAt == session.stepEndsAtMs) {
       return session;
     }
-    return session.copyWith(currentIndex: index, stepEndsAtMs: endsAt);
+    return session.copyWith(
+      currentIndex: index,
+      stepEndsAtMs: endsAt,
+      results: results,
+    );
   }
 }

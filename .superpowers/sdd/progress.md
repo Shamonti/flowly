@@ -46,3 +46,23 @@ Security Medium findings fixed (delete-all FG/session/pending, export media sand
 ## UI redesign (uncommitted, 2026-12-05)
 
 Restyled to a soft, raised dashboard look based on the Dribbble reference (shot 27949590): new theme, `ProgressRing` and `StatTile` widgets, home dashboard with Today ring, stat tiles and floating bottom bar, ring-based runner, and stat tiles on history. History now refreshes after runs, import, and delete-all. Fixed 3 stale widget tests and 2 stale integration-test finders. Added tests for the dashboard and `routinesDoneToday`. `flutter analyze` clean, `flutter test` 47/47.
+
+## Routinery parity, phases 1–2: runner (uncommitted, 2026-12-06)
+
+- **Editor:** duration in m:ss, a Break switch, a step image picker (MediaStore, sandboxed under `media/{uuid}.ext`, at most 5 MB), and an "Auto-advance steps" switch (`Routine.autoNext`, Hive field 7).
+- **Runner:**
+  - step notes and image
+  - Undo snackbar after a skip
+  - with auto-advance off: overtime "+m:ss" and a Done button
+  - breathing warm-up (3 × 8 s, skippable)
+  - completion summary with a mood check-in (5 faces, saved in history `detailJson`) and Run again
+- **Audio:**
+  - Voice guidance uses Android's built-in `TextToSpeech` through the MethodChannel `flowly/voice` in `MainActivity`.
+  - Background noise: on-device brown noise generated as a WAV and played by audioplayers.
+  - Settings has a "Runner" section with three switches.
+- **History:** `detailJson` records each step as done or skipped, with seconds and mood. New helpers `dailyTotalsSecs`, `historyMood`, `historyStepResults`.
+- **Dependencies dropped:** `flutter_tts`, `home_widget` and `native_geofence`. Each declares its own `buildscript` Kotlin Gradle Plugin, which fails under AGP 9 built-in Kotlin when the pub cache (C:) and the project (D:) are on different drives. The widget and geofence will use native code in phase 5.
+- **Fixes:**
+  - The media sandbox prefix check now uses `Platform.pathSeparator`.
+  - The Undo snackbar uses `persist: false`, because snackbars with an action no longer auto-dismiss.
+- **Verification:** `flutter analyze` clean, `flutter test` 66/66. Checked on emulator `Medium_Phone_API_37.0`: Settings switches, warm-up, notes, undo, summary and mood, editor.

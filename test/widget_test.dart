@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flowly/app.dart';
 import 'package:flowly/data/models/history_entry.dart';
 import 'package:flowly/data/models/routine.dart';
@@ -8,13 +10,15 @@ import 'package:flowly/data/repositories/providers.dart';
 import 'package:flowly/data/repositories/routine_repository.dart';
 import 'package:flowly/data/repositories/schedule_repository.dart';
 import 'package:flowly/data/repositories/session_repository.dart';
-import 'package:flowly/data/repositories/settings_repository.dart';
 import 'package:flowly/data/repositories/step_repository.dart';
 import 'package:flowly/features/runner/runner_models.dart';
+import 'package:flowly/services/media_store.dart';
 import 'package:flowly/services/schedule_reminder_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/memory_settings_repository.dart';
 
 void main() {
   testWidgets('routine list shows empty state and create CTA', (tester) async {
@@ -149,6 +153,7 @@ void main() {
       find.widgetWithText(TextFormField, 'Name'),
       'Evening',
     );
+    await tester.ensureVisible(find.text('Add step'));
     await tester.tap(find.text('Add step'));
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextFormField, 'Title'), 'Read');
@@ -248,6 +253,10 @@ extension on WidgetTester {
     await pumpWidget(
       ProviderScope(
         overrides: [
+          // Real path_provider never answers in widget tests.
+          mediaStoreProvider.overrideWith(
+            (ref) async => MediaStore(Directory.systemTemp.path),
+          ),
           routineRepositoryProvider.overrideWithValue(
             routines ?? _FakeRoutineRepository(),
           ),
@@ -264,7 +273,7 @@ extension on WidgetTester {
             session ?? _FakeSessionRepository(),
           ),
           settingsRepositoryProvider.overrideWithValue(
-            _FakeSettingsRepository(),
+            MemorySettingsRepository(),
           ),
         ],
         child: FlowlyApp(initialReminderRoutineId: initialReminderRoutineId),
@@ -272,23 +281,6 @@ extension on WidgetTester {
     );
     await pumpAndSettle();
   }
-}
-
-class _FakeSettingsRepository implements SettingsRepository {
-  String _themeMode = 'system';
-  bool _ttsMuted = false;
-
-  @override
-  String themeMode() => _themeMode;
-
-  @override
-  Future<void> setThemeMode(String mode) async => _themeMode = mode;
-
-  @override
-  bool ttsMuted() => _ttsMuted;
-
-  @override
-  Future<void> setTtsMuted(bool muted) async => _ttsMuted = muted;
 }
 
 class _FakeSessionRepository implements SessionRepository {

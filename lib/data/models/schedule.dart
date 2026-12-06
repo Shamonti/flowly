@@ -7,6 +7,7 @@ class Schedule {
     required this.timeOfDay,
     required this.repeatPattern,
     required this.active,
+    this.alarm = false,
   });
 
   final String id;
@@ -15,12 +16,16 @@ class Schedule {
   final String repeatPattern;
   final bool active;
 
+  /// Ring as an exact, full-screen alarm instead of a quiet notification.
+  final bool alarm;
+
   Map<String, Object?> toJson() => {
     'id': id,
     'routineId': routineId,
     'timeOfDay': timeOfDay,
     'repeatPattern': repeatPattern,
     'active': active,
+    'alarm': alarm,
   };
 
   factory Schedule.fromJson(Map<String, Object?> json) => Schedule(
@@ -29,6 +34,7 @@ class Schedule {
     timeOfDay: json['timeOfDay']! as String,
     repeatPattern: json['repeatPattern']! as String,
     active: json['active']! as bool,
+    alarm: json['alarm'] as bool? ?? false,
   );
 }
 
@@ -48,13 +54,14 @@ class ScheduleAdapter extends TypeAdapter<Schedule> {
       timeOfDay: fields[2] as String,
       repeatPattern: fields[3] as String,
       active: fields[4] as bool,
+      alarm: fields[5] as bool? ?? false,
     );
   }
 
   @override
   void write(BinaryWriter writer, Schedule obj) {
     writer
-      ..writeByte(5)
+      ..writeByte(6)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -64,6 +71,8 @@ class ScheduleAdapter extends TypeAdapter<Schedule> {
       ..writeByte(3)
       ..write(obj.repeatPattern)
       ..writeByte(4)
-      ..write(obj.active);
+      ..write(obj.active)
+      ..writeByte(5)
+      ..write(obj.alarm);
   }
 }

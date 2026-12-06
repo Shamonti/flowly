@@ -278,4 +278,79 @@ void main() {
       expect(session.remainingSecsAt(restartClock.current), 12);
     },
   );
+
+  test('auto-advance off waits at zero; Done records a done result', () {
+    final clock = FakeClock(base);
+    final container = _container(clock, FakeSessionRepository());
+    final notifier = container.read(sessionControllerProvider.notifier);
+    notifier.start('r', _steps(), autoNext: false);
+
+    clock.current = base.add(const Duration(seconds: 75));
+    notifier.tick();
+    var session = container.read(sessionControllerProvider)!;
+    expect(session.currentIndex, 0);
+    expect(session.remainingSecsAt(clock.current), 0);
+    expect(session.overtimeSecsAt(clock.current), 15);
+
+    notifier.markDone();
+    session = container.read(sessionControllerProvider)!;
+    expect(session.currentIndex, 1);
+    expect(session.results.single.status, StepStatus.done);
+    expect(session.results.single.secs, 75);
+  });
+
+  test('skip records a skipped result and undo restores the step', () {
+    final clock = FakeClock(base);
+    final container = _container(clock, FakeSessionRepository());
+    final notifier = container.read(sessionControllerProvider.notifier);
+    notifier.start('r', _steps());
+
+    clock.current = base.add(const Duration(seconds: 20));
+    notifier.skip();
+    var session = container.read(sessionControllerProvider)!;
+    expect(session.results.single.status, StepStatus.skipped);
+    expect(notifier.canUndoSkip, isTrue);
+
+    clock.current = base.add(const Duration(seconds: 25));
+    notifier.undoSkip();
+    session = container.read(sessionControllerProvider)!;
+    expect(session.currentIndex, 0);
+    expect(session.results, isEmpty);
+    // 40s were left at skip time; undo re-anchors them to now.
+    expect(session.remainingSecsAt(clock.current), 40);
+    expect(notifier.canUndoSkip, isFalse);
+  });
+
+  test('restored session keeps results; old JSON without them loads', () {
+    final clock = FakeClock(base);
+    final repo = FakeSessionRepository();
+    final first = _container(clock, repo);
+    final notifier = first.read(sessionControllerProvider.notifier);
+    notifier.start('r', _steps());
+    notifier.skip();
+
+    final restored = _container(clock, repo).read(sessionControllerProvider)!;
+    expect(restored.results.single.stepId, 's1');
+
+    final legacy = repo.stored!.toJson()
+      ..remove('results')
+      ..remove('autoNext');
+    final old = RunnerSession.fromJson(legacy);
+    expect(old.results, isEmpty);
+    expect(old.autoNext, isTrue);
+  });
+
+  test('setMood stores mood on the finished run history entry', () async {
+    final clock = FakeClock(base);
+    final history = FakeHistoryRepository();
+    final container = _container(clock, FakeSessionRepository(), history);
+    final notifier = container.read(sessionControllerProvider.notifier);
+    notifier.start('r', _steps().take(1).toList());
+    notifier.skip();
+    await Future<void>.delayed(Duration.zero);
+
+    await notifier.setMood(3);
+    expect(history.entries.last.detailJson, contains('"mood":3'));
+    expect(history.entries.last.detailJson, contains('"status":"skipped"'));
+  });
 }

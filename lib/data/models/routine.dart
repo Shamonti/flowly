@@ -9,6 +9,7 @@ class Routine {
     required this.createdAt,
     required this.updatedAt,
     required this.isTemplate,
+    this.autoNext = true,
   });
 
   final String id;
@@ -19,6 +20,9 @@ class Routine {
   final DateTime updatedAt;
   final bool isTemplate;
 
+  /// False: each step waits for a manual "Done" after its timer ends.
+  final bool autoNext;
+
   Map<String, Object?> toJson() => {
     'id': id,
     'name': name,
@@ -27,6 +31,7 @@ class Routine {
     'createdAt': createdAt.toIso8601String(),
     'updatedAt': updatedAt.toIso8601String(),
     'isTemplate': isTemplate,
+    'autoNext': autoNext,
   };
 
   factory Routine.fromJson(Map<String, Object?> json) => Routine(
@@ -37,6 +42,7 @@ class Routine {
     createdAt: DateTime.parse(json['createdAt']! as String),
     updatedAt: DateTime.parse(json['updatedAt']! as String),
     isTemplate: json['isTemplate']! as bool,
+    autoNext: json['autoNext'] as bool? ?? true,
   );
 }
 
@@ -58,13 +64,14 @@ class RoutineAdapter extends TypeAdapter<Routine> {
       createdAt: fields[4] as DateTime,
       updatedAt: fields[5] as DateTime,
       isTemplate: fields[6] as bool,
+      autoNext: fields[7] as bool? ?? true,
     );
   }
 
   @override
   void write(BinaryWriter writer, Routine obj) {
     writer
-      ..writeByte(7)
+      ..writeByte(8)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -78,6 +85,8 @@ class RoutineAdapter extends TypeAdapter<Routine> {
       ..writeByte(5)
       ..write(obj.updatedAt)
       ..writeByte(6)
-      ..write(obj.isTemplate);
+      ..write(obj.isTemplate)
+      ..writeByte(7)
+      ..write(obj.autoNext);
   }
 }

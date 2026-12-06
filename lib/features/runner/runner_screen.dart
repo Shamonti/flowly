@@ -7,7 +7,12 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/widgets/soft_widgets.dart';
+import '../../data/models/routine_step.dart';
 import '../../data/repositories/providers.dart';
+import '../../services/media_store.dart';
+import '../../services/noise_player.dart';
+import '../../services/voice_guide.dart';
+import '../settings/settings_controller.dart';
 import '../../services/runner_foreground_service.dart';
 import '../../services/runner_notification_actions.dart';
 import 'runner_models.dart';
@@ -21,11 +26,15 @@ class RunnerScreen extends ConsumerStatefulWidget {
     required this.routineId,
     required this.routineName,
     this.autoStart = true,
+    this.autoNext = true,
   });
 
   final String routineId;
   final String routineName;
   final bool autoStart;
+
+  /// The routine's auto-advance setting, snapshotted into the session.
+  final bool autoNext;
 
   @override
   ConsumerState<RunnerScreen> createState() => _RunnerScreenState();
@@ -34,6 +43,11 @@ class RunnerScreen extends ConsumerStatefulWidget {
 class _RunnerScreenState extends ConsumerState<RunnerScreen> {
   Timer? _ticker;
   var _missingSteps = false;
+  final _noise = NoisePlayer();
+  VoiceGuide? _voice;
+
+  /// Set while the breathing warm-up plays; the run starts after it.
+  List<RoutineStep>? _introSteps;
 
   @override
   void initState() {
@@ -59,6 +73,8 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
   @override
   void dispose() {
     _ticker?.cancel();
+    unawaited(_noise.stop());
+    unawaited(_voice?.stop());
     FlutterForegroundTask.removeTaskDataCallback(_onTaskData);
     super.dispose();
   }
@@ -88,6 +104,14 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
       return;
     }
     setState(() => _missingSteps = false);
+    if (ref.read(breathingIntroProvider)) {
+      setState(() => _introSteps = steps);
+      return;
+    }
+    _begin(steps);
+  }
+
+  void _begin(List<RoutineStep> steps) {
     ref
         .read(sessionControllerProvider.notifier)
         .start(
@@ -99,10 +123,37 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
                   title: s.title,
                   durationSecs: s.durationSecs,
                   isBreak: s.isBreak,
+                  notes: s.notes,
+                  imagePath: s.imagePath,
                 ),
               )
               .toList(),
+          autoNext: widget.autoNext,
         );
+  }
+
+  /// Voice on each new step; background noise follows running/paused.
+  void _onSessionAudio(RunnerSession? previous, RunnerSession? next) {
+    if (next == null || next.phase == RunnerPhase.completed) {
+      unawaited(_noise.stop());
+      return;
+    }
+    final newStep =
+        previous == null ||
+        previous.phase == RunnerPhase.completed ||
+        previous.currentIndex != next.currentIndex;
+    if (newStep && next.phase == RunnerPhase.running) {
+      final voice = ref.read(voiceGuideProvider);
+      _voice = voice;
+      unawaited(voice.announce(next.currentStep));
+    }
+    if (!ref.read(backgroundNoiseProvider)) return;
+    if (next.phase == RunnerPhase.running &&
+        previous?.phase != RunnerPhase.running) {
+      unawaited(_noise.start());
+    } else if (next.phase == RunnerPhase.paused) {
+      unawaited(_noise.pause());
+    }
   }
 
   void _onTaskData(Object data) {
@@ -176,6 +227,7 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
   Widget build(BuildContext context) {
     ref.listen<RunnerSession?>(sessionControllerProvider, (previous, next) {
       unawaited(_syncForegroundService(previous, next));
+      _onSessionAudio(previous, next);
     });
     final session = ref.watch(sessionControllerProvider);
 
@@ -194,7 +246,15 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
           ),
         ),
         body: SafeArea(
-          child: session == null
+          child: session == null && _introSteps != null
+              ? _BreathingIntro(
+                  onDone: () {
+                    final steps = _introSteps!;
+                    setState(() => _introSteps = null);
+                    _begin(steps);
+                  },
+                )
+              : session == null
               ? _missingSteps
                     ? _MissingStepsView(
                         routineName: widget.routineName,
@@ -227,35 +287,54 @@ class _RunnerBody extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (session.phase == RunnerPhase.completed) {
+      return _CompletedView(session: session, onExit: onExit);
+    }
     final notifier = ref.read(sessionControllerProvider.notifier);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final now = DateTime.now();
     final step = session.currentStep;
     final remaining = session.remainingSecsAt(now);
+    final overtime = session.overtimeSecsAt(now);
+    final timeUp = !session.autoNext && remaining == 0;
     final paused = session.phase == RunnerPhase.paused;
-    final completed = session.phase == RunnerPhase.completed;
     final stepProgress = step.durationSecs <= 0
         ? 0.0
         : 1.0 - (remaining / step.durationSecs);
     final nextTitle = session.isLastStep
         ? null
         : session.steps[session.currentIndex + 1].title;
-    final routineLeft = completed
-        ? 0
-        : remaining +
-              session.steps
-                  .skip(session.currentIndex + 1)
-                  .fold<int>(0, (sum, s) => sum + s.durationSecs);
-    final elapsed =
-        ((completed ? session.stepEndsAtMs : now.millisecondsSinceEpoch) -
-            session.startedAtMs) ~/
-        1000;
+    final routineLeft =
+        remaining +
+        session.steps
+            .skip(session.currentIndex + 1)
+            .fold<int>(0, (sum, s) => sum + s.durationSecs);
+    final elapsed = (now.millisecondsSinceEpoch - session.startedAtMs) ~/ 1000;
+    final image = step.imagePath == null
+        ? null
+        : ref.watch(mediaStoreProvider).asData?.value.resolve(step.imagePath!);
     // Ring shrinks on short screens so controls never get pushed off.
-    final ringSize = (MediaQuery.sizeOf(context).height * 0.32).clamp(
-      170.0,
-      260.0,
+    final ringSize = (MediaQuery.sizeOf(context).height * 0.3).clamp(
+      150.0,
+      250.0,
     );
+
+    void skip() {
+      notifier.skip();
+      if (!notifier.canUndoSkip) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: const Text('Step skipped'),
+            duration: const Duration(seconds: 4),
+            // Snackbars with an action stay up by default; Undo is short-lived.
+            persist: false,
+            action: SnackBarAction(label: 'Undo', onPressed: notifier.undoSkip),
+          ),
+        );
+    }
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
@@ -267,31 +346,48 @@ class _RunnerBody extends ConsumerWidget {
             child: Opacity(
               opacity: paused ? 0.55 : 1,
               child: ProgressRing(
-                value: completed ? 1 : stepProgress,
+                value: stepProgress,
                 size: ringSize,
                 strokeWidth: 14,
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    if (image != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: ClipOval(
+                          child: Image.file(
+                            image,
+                            width: ringSize * 0.28,
+                            height: ringSize * 0.28,
+                            fit: BoxFit.cover,
+                            semanticLabel: step.title,
+                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          ),
+                        ),
+                      ),
                     Text(
-                      _formatDuration(remaining),
+                      timeUp
+                          ? '+${_formatDuration(overtime)}'
+                          : _formatDuration(remaining),
                       style: theme.textTheme.displayMedium?.copyWith(
                         fontWeight: FontWeight.w800,
                         letterSpacing: -1,
+                        color: timeUp ? scheme.primary : null,
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                     Text(
-                      completed
-                          ? 'Complete'
-                          : paused
+                      paused
                           ? 'Paused'
+                          : timeUp
+                          ? "Time's up"
                           : 'remaining',
                       style: theme.textTheme.titleSmall?.copyWith(
-                        color: paused
+                        color: paused || timeUp
                             ? scheme.primary
                             : scheme.onSurfaceVariant,
-                        fontWeight: paused ? FontWeight.w700 : null,
+                        fontWeight: paused || timeUp ? FontWeight.w700 : null,
                       ),
                     ),
                   ],
@@ -299,7 +395,7 @@ class _RunnerBody extends ConsumerWidget {
               ),
             ),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 20),
           if (step.isBreak)
             Center(
               child: Container(
@@ -326,17 +422,25 @@ class _RunnerBody extends ConsumerWidget {
             textAlign: TextAlign.center,
             style: theme.textTheme.headlineSmall,
           ),
+          if (step.notes.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              step.notes,
+              textAlign: TextAlign.center,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium,
+            ),
+          ],
           const SizedBox(height: 4),
           Text(
-            !completed && nextTitle != null
-                ? 'Next up: $nextTitle'
-                : 'Last step',
+            nextTitle != null ? 'Next up: $nextTitle' : 'Last step',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodyLarge?.copyWith(
               color: scheme.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 16),
           Row(
             children: [
               Expanded(
@@ -368,39 +472,277 @@ class _RunnerBody extends ConsumerWidget {
             ],
           ),
           const Spacer(),
-          if (completed)
-            FilledButton(onPressed: onExit, child: const Text('Done'))
-          else
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: notifier.skip,
-                    child: Text(session.isLastStep ? 'Finish' : 'Skip step'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: paused ? notifier.resume : notifier.pause,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          paused
-                              ? Icons.play_arrow_rounded
-                              : Icons.pause_rounded,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(paused ? 'Resume' : 'Pause'),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
+          if (!session.autoNext) ...[
+            FilledButton(
+              onPressed: notifier.markDone,
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.check_rounded),
+                  SizedBox(width: 6),
+                  Text('Done'),
+                ],
+              ),
             ),
+            const SizedBox(height: 12),
+          ],
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: skip,
+                  child: Text(session.isLastStep ? 'Finish' : 'Skip step'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: session.autoNext
+                    ? FilledButton(
+                        onPressed: paused ? notifier.resume : notifier.pause,
+                        child: _PauseLabel(paused: paused),
+                      )
+                    : OutlinedButton(
+                        onPressed: paused ? notifier.resume : notifier.pause,
+                        child: _PauseLabel(paused: paused),
+                      ),
+              ),
+            ],
+          ),
         ],
       ),
+    );
+  }
+}
+
+class _PauseLabel extends StatelessWidget {
+  const _PauseLabel({required this.paused});
+
+  final bool paused;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
+        const SizedBox(width: 6),
+        Text(paused ? 'Resume' : 'Pause'),
+      ],
+    );
+  }
+}
+
+const _moods = ['😣', '😕', '😐', '🙂', '😄'];
+const _moodLabels = ['Rough', 'Meh', 'Okay', 'Good', 'Great'];
+
+/// Shown when a run finishes: what got done, a mood pick, run again.
+class _CompletedView extends ConsumerStatefulWidget {
+  const _CompletedView({required this.session, required this.onExit});
+
+  final RunnerSession session;
+  final VoidCallback onExit;
+
+  @override
+  ConsumerState<_CompletedView> createState() => _CompletedViewState();
+}
+
+class _CompletedViewState extends ConsumerState<_CompletedView> {
+  int? _mood;
+
+  @override
+  void initState() {
+    super.initState();
+    // A skip's Undo means nothing once the run is over.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final session = widget.session;
+    final notifier = ref.read(sessionControllerProvider.notifier);
+    final done = session.results
+        .where((r) => r.status == StepStatus.done)
+        .length;
+    final skipped = session.results.length - done;
+    final elapsed = (session.stepEndsAtMs - session.startedAtMs) ~/ 1000;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
+      children: [
+        Center(
+          child: ProgressRing(
+            value: 1,
+            size: 150,
+            strokeWidth: 12,
+            child: Icon(Icons.check_rounded, size: 64, color: scheme.primary),
+          ),
+        ),
+        const SizedBox(height: 24),
+        Text(
+          'Routine complete',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.headlineSmall,
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '${session.steps.length} steps · ${_formatDuration(elapsed.clamp(0, 359999))}'
+          '${skipped > 0 ? ' · $skipped skipped' : ''}',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodyLarge?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 28),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                Text('How did it feel?', style: theme.textTheme.titleMedium),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    for (var i = 0; i < _moods.length; i++)
+                      Semantics(
+                        button: true,
+                        selected: _mood == i + 1,
+                        label: _moodLabels[i],
+                        child: InkResponse(
+                          onTap: () {
+                            setState(() => _mood = i + 1);
+                            notifier.setMood(i + 1);
+                          },
+                          radius: 28,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 150),
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: _mood == i + 1
+                                  ? scheme.primary.withValues(alpha: 0.16)
+                                  : Colors.transparent,
+                            ),
+                            child: ExcludeSemantics(
+                              child: Text(
+                                _moods[i],
+                                style: const TextStyle(fontSize: 30),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                if (_mood != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'Saved: ${_moodLabels[_mood! - 1]}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 28),
+        FilledButton(
+          onPressed: () => notifier.start(
+            session.routineId,
+            session.steps,
+            autoNext: session.autoNext,
+          ),
+          child: const Text('Run again'),
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton(onPressed: widget.onExit, child: const Text('Done')),
+      ],
+    );
+  }
+}
+
+/// Three slow breaths before the first step; skippable.
+class _BreathingIntro extends StatefulWidget {
+  const _BreathingIntro({required this.onDone});
+
+  final VoidCallback onDone;
+
+  @override
+  State<_BreathingIntro> createState() => _BreathingIntroState();
+}
+
+class _BreathingIntroState extends State<_BreathingIntro>
+    with SingleTickerProviderStateMixin {
+  static const _cycles = 3;
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 8 * _cycles),
+  )..forward().whenComplete(_finish);
+  var _finished = false;
+
+  void _finish() {
+    if (_finished || !mounted) return;
+    _finished = true;
+    widget.onDone();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final t = _controller.value * _cycles;
+        final inCycle = t - t.floor();
+        final inhale = inCycle < 0.5;
+        // Ring fills while breathing in and empties while breathing out.
+        final fill = inhale ? inCycle * 2 : 2 - inCycle * 2;
+        return Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              const Spacer(),
+              Center(
+                child: ProgressRing(
+                  value: fill,
+                  size: 220,
+                  strokeWidth: 14,
+                  child: Text(
+                    inhale ? 'Breathe in' : 'Breathe out',
+                    style: theme.textTheme.headlineSmall,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+              Text(
+                'Breath ${(t.floor() + 1).clamp(1, _cycles)} of $_cycles',
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const Spacer(),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  onPressed: _finish,
+                  child: const Text('Skip warm-up'),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

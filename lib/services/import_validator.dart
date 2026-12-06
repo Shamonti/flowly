@@ -27,6 +27,11 @@ const kImageExtensions = {'jpg', 'jpeg', 'png', 'webp'};
 final _colorPattern = RegExp(r'^#[0-9A-Fa-f]{6}$');
 final _timePattern = RegExp(r'^([01]\d|2[0-3]):[0-5]\d$');
 const _repeatPatterns = {'daily', 'weekdays', 'weekends'};
+final _customDaysPattern = RegExp(r'^days:[1-7](,[1-7]){0,6}$');
+
+/// True for every repeat pattern the scheduler understands.
+bool isValidRepeatPattern(String value) =>
+    _repeatPatterns.contains(value) || _customDaysPattern.hasMatch(value);
 
 class ImportMedia {
   const ImportMedia({required this.extension, required this.bytes});
@@ -60,11 +65,13 @@ class ImportSchedule {
     required this.timeOfDay,
     required this.repeatPattern,
     required this.active,
+    this.alarm = false,
   });
 
   final String timeOfDay;
   final String repeatPattern;
   final bool active;
+  final bool alarm;
 }
 
 class ImportRoutine {
@@ -75,6 +82,7 @@ class ImportRoutine {
     required this.isTemplate,
     required this.steps,
     required this.schedules,
+    this.autoNext = true,
   });
 
   final String name;
@@ -83,6 +91,7 @@ class ImportRoutine {
   final bool isTemplate;
   final List<ImportStep> steps;
   final List<ImportSchedule> schedules;
+  final bool autoNext;
 }
 
 class ImportBundle {
@@ -187,6 +196,10 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
     if (isTemplate is! bool) {
       errors.add('Routine $i: isTemplate invalid.');
     }
+    final autoNext = routine['autoNext'] ?? true;
+    if (autoNext is! bool) {
+      errors.add('Routine $i: autoNext invalid.');
+    }
 
     final stepsRaw = routine['steps'];
     if (stepsRaw is! List || stepsRaw.length > kMaxStepsPerRoutine) {
@@ -274,8 +287,7 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
         errors.add('Routine $i schedule $j: timeOfDay invalid.');
         continue;
       }
-      if (repeatPattern is! String ||
-          !_repeatPatterns.contains(repeatPattern)) {
+      if (repeatPattern is! String || !isValidRepeatPattern(repeatPattern)) {
         errors.add('Routine $i schedule $j: repeatPattern invalid.');
         continue;
       }
@@ -283,11 +295,17 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
         errors.add('Routine $i schedule $j: active invalid.');
         continue;
       }
+      final alarm = schedule['alarm'] ?? false;
+      if (alarm is! bool) {
+        errors.add('Routine $i schedule $j: alarm invalid.');
+        continue;
+      }
       schedules.add(
         ImportSchedule(
           timeOfDay: timeOfDay,
           repeatPattern: repeatPattern,
           active: active,
+          alarm: alarm,
         ),
       );
     }
@@ -298,7 +316,8 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
         _colorPattern.hasMatch(color) &&
         icon != null &&
         icon.isNotEmpty &&
-        isTemplate is bool) {
+        isTemplate is bool &&
+        autoNext is bool) {
       routines.add(
         ImportRoutine(
           name: name,
@@ -307,6 +326,7 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
           isTemplate: isTemplate,
           steps: steps,
           schedules: schedules,
+          autoNext: autoNext,
         ),
       );
       preview.add(ImportPreviewItem(name: name, stepCount: steps.length));

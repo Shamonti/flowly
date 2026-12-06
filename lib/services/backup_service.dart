@@ -15,6 +15,7 @@ import '../data/repositories/routine_repository.dart';
 import '../data/repositories/schedule_repository.dart';
 import '../data/repositories/step_repository.dart';
 import 'import_validator.dart';
+import 'media_store.dart' show resolveMediaFile;
 import 'schedule_reminder_service.dart';
 
 const _uuid = Uuid();
@@ -62,6 +63,7 @@ class BackupService {
         'color': routine.color,
         'icon': routine.icon,
         'isTemplate': routine.isTemplate,
+        'autoNext': routine.autoNext,
         'steps': stepsJson,
         'schedules': schedules
             .map(
@@ -69,6 +71,7 @@ class BackupService {
                 'timeOfDay': schedule.timeOfDay,
                 'repeatPattern': schedule.repeatPattern,
                 'active': schedule.active,
+                'alarm': schedule.alarm,
               },
             )
             .toList(),
@@ -89,7 +92,7 @@ class BackupService {
     Map<String, Object?> media,
   ) async {
     if (relativePath == null) return null;
-    final file = _resolveMediaFile(relativePath, appDocsPath);
+    final file = resolveMediaFile(relativePath, appDocsPath);
     if (file == null) return null;
     if (!await file.exists()) return null;
     final bytes = await file.readAsBytes();
@@ -98,30 +101,6 @@ class BackupService {
     media[key] = base64Encode(bytes);
     return {'path': relativePath, 'mediaKey': key};
   }
-
-  /// Resolves [relativePath] against the app's `media/` directory, or
-  /// returns null if it's absolute, contains `..`, or canonicalizes to
-  /// somewhere outside that directory. Stored paths are always generated
-  /// by [_writeMedia], but this guards against a tampered/corrupt record
-  /// turning export into an arbitrary file read.
-  File? _resolveMediaFile(String relativePath, String appDocsPath) {
-    if (relativePath.isEmpty ||
-        relativePath.startsWith('/') ||
-        relativePath.startsWith(r'\') ||
-        relativePath.contains('..') ||
-        RegExp(r'^[a-zA-Z]:').hasMatch(relativePath)) {
-      return null;
-    }
-    final mediaDirPath = _canonicalize('$appDocsPath/media');
-    final filePath = _canonicalize('$appDocsPath/$relativePath');
-    if (filePath != mediaDirPath && !filePath.startsWith('$mediaDirPath/')) {
-      return null;
-    }
-    return File(filePath);
-  }
-
-  String _canonicalize(String rawPath) =>
-      Uri.file(rawPath).normalizePath().toFilePath();
 
   /// Writes the export JSON to a shareable temp file and returns its path.
   Future<File> writeExportFile(Map<String, Object?> data) async {
@@ -159,6 +138,7 @@ class BackupService {
             createdAt: now,
             updatedAt: now,
             isTemplate: routine.isTemplate,
+            autoNext: routine.autoNext,
           ),
         );
         createdRoutineIds.add(routineId);
@@ -198,6 +178,7 @@ class BackupService {
               timeOfDay: schedule.timeOfDay,
               repeatPattern: schedule.repeatPattern,
               active: schedule.active,
+              alarm: schedule.alarm,
             ),
           );
           createdScheduleIds.add(scheduleId);

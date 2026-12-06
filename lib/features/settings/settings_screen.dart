@@ -59,6 +59,30 @@ class SettingsScreen extends ConsumerWidget {
               ),
             ),
             const Divider(),
+            const _SectionHeader('Runner'),
+            SwitchListTile(
+              secondary: const Icon(Icons.record_voice_over_outlined),
+              title: const Text('Voice guidance'),
+              subtitle: const Text('Read each step aloud as it starts.'),
+              value: !ref.watch(ttsMutedProvider),
+              onChanged: (on) =>
+                  ref.read(ttsMutedProvider.notifier).setMuted(!on),
+            ),
+            SwitchListTile(
+              secondary: const Icon(Icons.graphic_eq_rounded),
+              title: const Text('Background noise'),
+              subtitle: const Text('Soft brown noise while a routine runs.'),
+              value: ref.watch(backgroundNoiseProvider),
+              onChanged: ref.read(backgroundNoiseProvider.notifier).set,
+            ),
+            SwitchListTile(
+              secondary: const Icon(Icons.air_rounded),
+              title: const Text('Breathing warm-up'),
+              subtitle: const Text('Three slow breaths before the first step.'),
+              value: ref.watch(breathingIntroProvider),
+              onChanged: ref.read(breathingIntroProvider.notifier).set,
+            ),
+            const Divider(),
             const _SectionHeader('Backup'),
             ListTile(
               leading: const Icon(Icons.upload_outlined),

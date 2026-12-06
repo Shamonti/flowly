@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import '../data/models/history_entry.dart';
+import '../features/runner/runner_models.dart';
 
 int totalHistoryTimeSecs(Iterable<HistoryEntry> entries) =>
     entries.fold(0, (total, entry) => total + entry.totalTimeSecs);
@@ -37,4 +40,55 @@ int currentDailyStreak(Iterable<HistoryEntry> entries, DateTime now) {
     cursor = cursor.subtract(const Duration(days: 1));
   }
   return streak;
+}
+
+/// Seconds spent per local day for the [days] days ending on [now],
+/// oldest first.
+List<int> dailyTotalsSecs(
+  Iterable<HistoryEntry> entries,
+  DateTime now, {
+  int days = 7,
+}) {
+  final today = DateTime(now.year, now.month, now.day);
+  final totals = List<int>.filled(days, 0);
+  for (final entry in entries) {
+    final ended = entry.endedAt.toLocal();
+    final age = today
+        .difference(DateTime(ended.year, ended.month, ended.day))
+        .inDays;
+    if (age >= 0 && age < days) totals[days - 1 - age] += entry.totalTimeSecs;
+  }
+  return totals;
+}
+
+Map<String, Object?> _detail(HistoryEntry entry) {
+  final raw = entry.detailJson;
+  if (raw == null) return const {};
+  try {
+    final decoded = jsonDecode(raw);
+    return decoded is Map<String, Object?> ? decoded : const {};
+  } on FormatException {
+    return const {};
+  }
+}
+
+/// Mood 1–5 logged after the run, or null.
+int? historyMood(HistoryEntry entry) {
+  final mood = _detail(entry)['mood'];
+  return mood is int && mood >= 1 && mood <= 5 ? mood : null;
+}
+
+/// Per-step outcomes saved with the run; empty for older entries.
+List<StepResult> historyStepResults(HistoryEntry entry) {
+  final steps = _detail(entry)['steps'];
+  if (steps is! List) return const [];
+  final results = <StepResult>[];
+  for (final raw in steps) {
+    try {
+      results.add(StepResult.fromJson((raw as Map).cast<String, Object?>()));
+    } catch (_) {
+      // Skip a malformed record rather than hiding the whole run.
+    }
+  }
+  return results;
 }

@@ -19,6 +19,16 @@ class HistoryEntry {
   final int totalTimeSecs;
   final String? detailJson;
 
+  HistoryEntry copyWith({String? detailJson}) => HistoryEntry(
+    id: id,
+    routineId: routineId,
+    startedAt: startedAt,
+    endedAt: endedAt,
+    stepsCompleted: stepsCompleted,
+    totalTimeSecs: totalTimeSecs,
+    detailJson: detailJson ?? this.detailJson,
+  );
+
   Map<String, Object?> toJson() => {
     'id': id,
     'routineId': routineId,
