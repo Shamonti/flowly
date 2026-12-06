@@ -1212,6 +1212,18 @@ class _RoutineCard extends ConsumerWidget {
       data: (items) => items.isNotEmpty,
       orElse: () => false,
     );
+    // Short version is offered only if it drops some steps but not all.
+    final shortSteps = steps.maybeWhen(
+      data: (items) => items.where((s) => !s.skipInShort).toList(),
+      orElse: () => const <RoutineStep>[],
+    );
+    final hasShort =
+        shortSteps.isNotEmpty &&
+        shortSteps.length < (steps.asData?.value.length ?? 0);
+    final shortSecs = shortSteps.fold<int>(
+      0,
+      (s, step) => s + step.durationSecs,
+    );
     final muted = theme.colorScheme.onSurfaceVariant;
     final Widget summary = steps.maybeWhen(
       data: (items) {
@@ -1225,21 +1237,34 @@ class _RoutineCard extends ConsumerWidget {
           0,
           (sum, step) => sum + step.durationSecs,
         );
-        return Row(
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            TagPill(
-              label: '${items.length} step${items.length == 1 ? '' : 's'}',
-              color: color,
+            Row(
+              children: [
+                TagPill(
+                  label: '${items.length} step${items.length == 1 ? '' : 's'}',
+                  color: color,
+                ),
+                const SizedBox(width: 10),
+                Icon(Icons.schedule_rounded, size: 15, color: muted),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    _formatDuration(totalSecs),
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(color: muted),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: 10),
-            Icon(Icons.schedule_rounded, size: 15, color: muted),
-            const SizedBox(width: 4),
-            Flexible(
-              child: Text(
-                _formatDuration(totalSecs),
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(color: muted),
-              ),
+            const SizedBox(height: 6),
+            // shortcut: end time is fixed at build, so it can go stale while
+            // home stays open; add a minute ticker if that matters.
+            Text(
+              'Ends ${TimeOfDay.fromDateTime(DateTime.now().add(Duration(seconds: totalSecs))).format(context)} if started now',
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(color: muted),
             ),
           ],
         );
@@ -1298,12 +1323,28 @@ class _RoutineCard extends ConsumerWidget {
               PopupMenuButton<String>(
                 tooltip: 'More for ${routine.name}',
                 onSelected: (value) {
+                  if (value == 'short') {
+                    _startRunner(context, routine, short: true);
+                  }
                   if (value == 'edit') _openEditor(context, ref, routine);
                   if (value == 'delete') _confirmDelete(context, ref, routine);
                 },
-                itemBuilder: (context) => const [
-                  PopupMenuItem(value: 'edit', child: Text('Edit routine')),
-                  PopupMenuItem(value: 'delete', child: Text('Delete routine')),
+                itemBuilder: (context) => [
+                  if (hasShort)
+                    PopupMenuItem(
+                      value: 'short',
+                      child: Text(
+                        'Start short version (${_formatDuration(shortSecs)})',
+                      ),
+                    ),
+                  const PopupMenuItem(
+                    value: 'edit',
+                    child: Text('Edit routine'),
+                  ),
+                  const PopupMenuItem(
+                    value: 'delete',
+                    child: Text('Delete routine'),
+                  ),
                 ],
               ),
             ],
@@ -1314,7 +1355,11 @@ class _RoutineCard extends ConsumerWidget {
   }
 }
 
-Future<void> _startRunner(BuildContext context, Routine routine) async {
+Future<void> _startRunner(
+  BuildContext context,
+  Routine routine, {
+  bool short = false,
+}) async {
   // The card is unmounted while a session runs (startup screen swaps home
   // for the runner), so hold the container, not this widget's ref.
   final container = ProviderScope.containerOf(context, listen: false);
@@ -1324,6 +1369,7 @@ Future<void> _startRunner(BuildContext context, Routine routine) async {
         routineId: routine.id,
         routineName: routine.name,
         autoNext: routine.autoNext,
+        shortVersion: short,
       ),
     ),
   );

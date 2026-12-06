@@ -12,6 +12,7 @@ import 'package:flowly/data/repositories/routine_repository.dart';
 import 'package:flowly/data/repositories/schedule_repository.dart';
 import 'package:flowly/data/repositories/session_repository.dart';
 import 'package:flowly/data/repositories/step_repository.dart';
+import 'package:flowly/features/routines/routine_list_screen.dart';
 import 'package:flowly/features/runner/runner_models.dart';
 import 'package:flowly/services/media_store.dart';
 import 'package:flowly/services/schedule_reminder_service.dart';
@@ -65,6 +66,8 @@ void main() {
       );
 
     await tester.pumpFlowly(routines: routines);
+    await tester.ensureVisible(find.byTooltip('More for Morning'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('More for Morning'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete routine'));
@@ -73,6 +76,60 @@ void main() {
     expect(find.text('Delete routine?'), findsOneWidget);
     expect(find.text('Delete'), findsOneWidget);
     expect(find.text('Cancel'), findsOneWidget);
+  });
+
+  testWidgets('card shows end time and offers short version only when it '
+      'drops some steps', (tester) async {
+    final routines = _FakeRoutineRepository()
+      ..seed(
+        Routine(
+          id: 'morning',
+          name: 'Morning',
+          color: '#0EA5A4',
+          icon: 'sunny',
+          createdAt: DateTime.utc(2026),
+          updatedAt: DateTime.utc(2026),
+          isTemplate: false,
+        ),
+      );
+    RoutineStep step(String id, int order, {bool skip = false}) => RoutineStep(
+      id: id,
+      routineId: 'morning',
+      order: order,
+      title: id,
+      durationSecs: 300,
+      notes: '',
+      skipInShort: skip,
+    );
+    final steps = _FakeStepRepository();
+    await steps.save(step('Water', 0));
+    await steps.save(step('Meditation', 1, skip: true));
+
+    await tester.pumpFlowly(routines: routines, steps: steps);
+    expect(find.textContaining('if started now'), findsOneWidget);
+
+    Future<void> openMenu() async {
+      // The card sits under the floating bottom bar until scrolled up.
+      await tester.ensureVisible(find.byTooltip('More for Morning'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('More for Morning'));
+      await tester.pumpAndSettle();
+    }
+
+    await openMenu();
+    expect(find.textContaining('Start short version'), findsOneWidget);
+
+    // Every step skipped would leave an empty run: no short option.
+    await tester.tapAt(Offset.zero);
+    await tester.pumpAndSettle();
+    await steps.save(step('Water', 0, skip: true));
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MaterialApp)),
+    );
+    container.invalidate(routineStepsProvider('morning'));
+    await tester.pumpAndSettle();
+    await openMenu();
+    expect(find.textContaining('Start short version'), findsNothing);
   });
 
   testWidgets('a running session on disk reopens the runner on startup', (

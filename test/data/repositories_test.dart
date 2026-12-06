@@ -113,6 +113,26 @@ void main() {
     expect(steps.map((step) => step.id), ['step-1', 'step-2']);
   });
 
+  test('step skipInShort survives a Hive reopen', () async {
+    await HiveStepRepository(boxes.steps).save(
+      const RoutineStep(
+        id: 'step-1',
+        routineId: 'routine-1',
+        order: 0,
+        title: 'Meditation',
+        durationSecs: 360,
+        notes: '',
+        skipInShort: true,
+      ),
+    );
+    // Reopen so the value really goes through the adapter, not the cache.
+    await boxes.close();
+    boxes = await HiveBootstrap(keyStore: keyStore).init(path: dir.path);
+
+    final step = await HiveStepRepository(boxes.steps).get('step-1');
+    expect(step!.skipInShort, isTrue);
+  });
+
   test(
     'history repository lists all completed sessions newest first',
     () async {

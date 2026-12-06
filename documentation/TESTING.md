@@ -51,6 +51,7 @@ Run these on a physical Android device before release:
 - **Foreground controls:** Use notification Pause, Resume, and Skip while the app is backgrounded.
 - **Delete all:** Create routines, history, reminder, and imported media, then run delete-all and confirm local data is gone.
 - **Import validation:** Try invalid JSON, a file larger than 2MB, unsupported schema, path traversal, and valid backup import.
+- **Short version and end time:** Flag two steps "Skip on busy days", open the card's menu, pick "Start short version", and confirm the step count drops by two and "Ends at" matches now + time left. Export, import, and confirm the flags survive.
 - **TalkBack:** Navigate routine list, editor, runner, settings, import preview, and destructive dialogs with TalkBack enabled.
 - **Permissions:** Fresh install on Android 13 or later, start a routine, and confirm notification permission rationale and OS prompt are understandable.
 

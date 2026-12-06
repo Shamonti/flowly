@@ -90,6 +90,7 @@ void main() {
   Future<void> pumpRunner(
     WidgetTester tester, {
     bool autoNext = true,
+    bool shortVersion = false,
     Map<String, bool> flags = const {},
     List<RoutineStep>? stepsOverride,
   }) async {
@@ -114,6 +115,7 @@ void main() {
             routineId: 'routine-1',
             routineName: 'Morning',
             autoNext: autoNext,
+            shortVersion: shortVersion,
           ),
         ),
       ),
@@ -139,6 +141,32 @@ void main() {
     );
     expect(pauseSize.height, greaterThanOrEqualTo(56));
     expect(skipSize.height, greaterThanOrEqualTo(56));
+  });
+
+  testWidgets('short version leaves out flagged steps and shows end time', (
+    tester,
+  ) async {
+    await pumpRunner(
+      tester,
+      shortVersion: true,
+      stepsOverride: [
+        steps[0],
+        const RoutineStep(
+          id: 'step-skip',
+          routineId: 'routine-1',
+          order: 1,
+          title: 'Meditation',
+          durationSecs: 360,
+          notes: '',
+          skipInShort: true,
+        ),
+        steps[1],
+      ],
+    );
+
+    expect(find.text('Step 1 of 2'), findsOneWidget);
+    expect(find.text('Next up: Stretch'), findsOneWidget);
+    expect(find.textContaining('Ends at '), findsOneWidget);
   });
 
   testWidgets('Skip step advances to the next step title', (tester) async {

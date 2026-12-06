@@ -293,6 +293,7 @@ class _RoutineEditorScreenState extends ConsumerState<RoutineEditorScreen> {
           audioPath: step.audioPath,
           imagePath: step.imagePath,
           isBreak: step.isBreak,
+          skipInShort: step.skipInShort,
         ),
       );
     }
@@ -348,7 +349,7 @@ class _StepTile extends StatelessWidget {
         leading: const Icon(Icons.drag_handle),
         title: Text(step.title),
         subtitle: Text(
-          '${formatDurationInput(step.durationSecs)}${step.isBreak ? ' • Break' : ''}${step.notes.isEmpty ? '' : ' • ${step.notes}'}',
+          '${formatDurationInput(step.durationSecs)}${step.isBreak ? ' • Break' : ''}${step.skipInShort ? ' • Short: skipped' : ''}${step.notes.isEmpty ? '' : ' • ${step.notes}'}',
         ),
         trailing: Wrap(
           children: [
@@ -387,6 +388,7 @@ class _StepDialogState extends State<_StepDialog> {
   late final TextEditingController _durationController;
   late final TextEditingController _notesController;
   late bool _isBreak;
+  late bool _skipInShort;
   String? _imagePath;
 
   @override
@@ -398,6 +400,7 @@ class _StepDialogState extends State<_StepDialog> {
       text: formatDurationInput(step?.durationSecs ?? 60),
     );
     _isBreak = step?.isBreak ?? false;
+    _skipInShort = step?.skipInShort ?? false;
     _imagePath = step?.imagePath;
     _notesController = TextEditingController(text: step?.notes ?? '');
   }
@@ -460,6 +463,8 @@ class _StepDialogState extends State<_StepDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      // Two switches plus the image row overflow small screens otherwise.
+      scrollable: true,
       title: Text(widget.step == null ? 'Add step' : 'Edit step'),
       content: Form(
         key: _formKey,
@@ -495,6 +500,13 @@ class _StepDialogState extends State<_StepDialog> {
               value: _isBreak,
               onChanged: (value) => setState(() => _isBreak = value),
             ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Skip on busy days'),
+              subtitle: const Text('Left out of the short version'),
+              value: _skipInShort,
+              onChanged: (value) => setState(() => _skipInShort = value),
+            ),
             if (widget.store != null) _imageRow(widget.store!),
           ],
         ),
@@ -515,6 +527,7 @@ class _StepDialogState extends State<_StepDialog> {
                 notes: _notesController.text.trim(),
                 isNew: widget.step?.isNew ?? true,
                 isBreak: _isBreak,
+                skipInShort: _skipInShort,
                 imagePath: _imagePath,
                 audioPath: widget.step?.audioPath,
               ),
@@ -664,6 +677,7 @@ class _StepDraft {
     required this.notes,
     required this.isNew,
     this.isBreak = false,
+    this.skipInShort = false,
     this.imagePath,
     this.audioPath,
   });
@@ -675,6 +689,7 @@ class _StepDraft {
     notes: step.notes,
     isNew: false,
     isBreak: step.isBreak,
+    skipInShort: step.skipInShort,
     imagePath: step.imagePath,
     audioPath: step.audioPath,
   );
@@ -685,6 +700,7 @@ class _StepDraft {
   final String notes;
   final bool isNew;
   final bool isBreak;
+  final bool skipInShort;
   final String? imagePath;
   final String? audioPath;
 }

@@ -27,11 +27,15 @@ class RunnerScreen extends ConsumerStatefulWidget {
     required this.routineName,
     this.autoStart = true,
     this.autoNext = true,
+    this.shortVersion = false,
   });
 
   final String routineId;
   final String routineName;
   final bool autoStart;
+
+  /// Busy-day run: steps flagged `skipInShort` are left out.
+  final bool shortVersion;
 
   /// The routine's auto-advance setting, snapshotted into the session.
   final bool autoNext;
@@ -95,9 +99,12 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
   }
 
   Future<void> _startSession() async {
-    final steps = await ref
+    var steps = await ref
         .read(stepRepositoryProvider)
         .listByRoutine(widget.routineId);
+    if (widget.shortVersion) {
+      steps = steps.where((s) => !s.skipInShort).toList();
+    }
     if (!mounted) return;
     if (steps.isEmpty) {
       setState(() => _missingSteps = true);
@@ -569,6 +576,15 @@ class _RunnerBody extends ConsumerWidget {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 10),
+          // Live estimate: slides later while paused or in overtime.
+          Text(
+            'Ends at ${TimeOfDay.fromDateTime(now.add(Duration(seconds: routineLeft))).format(context)}',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
           ),
           const Spacer(),
           // Design's bottom action row: raised | gradient | raised.

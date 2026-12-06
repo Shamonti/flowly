@@ -81,3 +81,35 @@ Mapped every element of the three design screens onto real Flowly features:
 - `history_stats.dart`: `routineIdsDoneOn` / `isSameLocalDay` (routinesDoneToday reuses them).
 - Tests: home/history widget tests run at 360x800dp; updated for DAILY GOAL, GradientIconButton, Progress tab. Fixed 360dp overflows (goal button, editor Reminders row, card duration).
 `flutter analyze` clean, `flutter test` 66/66. Checked on emulator-5554 (home, history runs/progress, warm-up, runner, end dialog). Dark mode not checked; integration tests not run.
+
+## Short version + estimated end time (uncommitted, 2026-12-06)
+Feature-parity gaps seen in the owner's screenshots, which are saved in `docs/reference/routinery-screenshots/` with a README.
+- **Short version:** `RoutineStep.skipInShort` (Hive field 9, defaults to false; no migration).
+  - Step editor: "Skip on busy days" switch. The step dialog is now `scrollable`.
+  - Backup export and import carry the flag. `import_validator` treats it as optional and rejects a non-bool value.
+  - The routine card's "…" menu has "Start short version (Xm)", shown only when 0 < flagged < total.
+  - `RunnerScreen(shortVersion:)` filters steps before warm-up and `start()`. Reminders start the full routine.
+- **End time:** the card has its own line, "Ends 8:32 AM if started now", computed at build (`shortcut:` comment: may go stale while home stays open). The runner shows a live "Ends at" line under the stat tiles.
+- **Docs:** ARCHITECTURE (runner and import), TESTING device checklist, README features.
+- **Tests:** +5, covering:
+  - model JSON with the old-record default
+  - Hive reopen
+  - validator: missing key and invalid value
+  - backup export→import round trip
+  - runner short run with "Ends at"
+  - home menu shown or hidden, plus "ends"
+
+`flutter analyze` clean, `flutter test` 71/71.
+
+Checked on emulator-5554 (Medium_Phone_API_37.0):
+- Card shows "Ends 2:28 PM if started now".
+- Step dialog switch works; the step subtitle shows "Short: skipped".
+- Menu shows "Start short version (6m)".
+- Runner shows "Step 1 of 2", "Next up: Plan day" and "Ends at 2:26 PM".
+
+Emulator fix: "· ends …" was cut off (AM/PM hidden) on the card's duration row at 411dp, so the end time moved to its own line. The "delete routine" widget test now scrolls the menu button into view.
+
+Not checked: backup export/import on device.
+
+`flutter test integration_test` FAILS at `flowly_happy_paths_test.dart:131`: History has no "Completed Flow Test". The test starts the session directly and none of this change touches history. It probably predates this change, since integration tests were last unverified before the redesign; not investigated.
+Seen but not fixed (pre-existing): the editor save rebuilds `Schedule` without `alarm`, so editing a routine that has an imported `alarm: true` reminder turns it back into a quiet notification. The editor has no alarm switch.

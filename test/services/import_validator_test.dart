@@ -48,6 +48,24 @@ void main() {
     expect(result.preview.single.name, 'Morning');
     expect(result.preview.single.stepCount, 1);
     expect(result.bundle!.routines.single.steps.single.title, 'Stretch');
+    // Older backups have no skipInShort key.
+    expect(result.bundle!.routines.single.steps.single.skipInShort, isFalse);
+  });
+
+  test('reads skipInShort and rejects a non-bool value', () {
+    Map<String, Object?> withFlag(Object? value) {
+      final json = _golden();
+      final steps = ((json['routines'] as List)[0] as Map)['steps'] as List;
+      (steps[0] as Map<String, Object?>)['skipInShort'] = value;
+      return json;
+    }
+
+    final ok = validateImport(_bytes(withFlag(true)));
+    expect(ok.bundle!.routines.single.steps.single.skipInShort, isTrue);
+
+    final bad = validateImport(_bytes(withFlag('yes')));
+    expect(bad.ok, isFalse);
+    expect(bad.errors.join(), contains('skipInShort invalid'));
   });
 
   test('accepts a golden fixture with embedded media', () {

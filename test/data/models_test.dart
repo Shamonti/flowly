@@ -46,6 +46,22 @@ void main() {
           .having((step) => step.audioPath, 'audioPath', 'media/audio.mp3'),
     );
 
+    const short = RoutineStep(
+      id: 'step-2',
+      routineId: 'routine-1',
+      order: 2,
+      title: 'Meditation',
+      durationSecs: 360,
+      notes: '',
+      skipInShort: true,
+    );
+    expect(RoutineStep.fromJson(short.toJson()).skipInShort, isTrue);
+    // Records saved before the short version read as "keep".
+    expect(
+      RoutineStep.fromJson(short.toJson()..remove('skipInShort')).skipInShort,
+      isFalse,
+    );
+
     expect(
       Schedule.fromJson(
         const Schedule(

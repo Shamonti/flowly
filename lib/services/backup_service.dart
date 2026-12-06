@@ -51,6 +51,7 @@ class BackupService {
           'durationSecs': step.durationSecs,
           'notes': step.notes,
           'isBreak': step.isBreak,
+          'skipInShort': step.skipInShort,
         };
         final audio = await _embedMedia(step.audioPath, appDocsPath, media);
         if (audio != null) stepMap['audio'] = audio;
@@ -165,6 +166,7 @@ class BackupService {
               audioPath: audioPath,
               imagePath: imagePath,
               isBreak: step.isBreak,
+              skipInShort: step.skipInShort,
             ),
           );
           createdStepIds.add(stepId);

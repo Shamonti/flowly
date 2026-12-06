@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flowly/data/models/routine.dart';
@@ -199,5 +200,49 @@ void main() {
     expect((stepsJson.single as Map).containsKey('audio'), isFalse);
     expect(map['media'], isEmpty);
     expect(secretFile.existsSync(), isTrue); // sanity: file was really there
+  });
+
+  test('export then import keeps the short-version flag', () async {
+    final source = BackupService(
+      routineRepository: _MemoryRoutineRepository()
+        ..save(
+          Routine(
+            id: 'r1',
+            name: 'Morning',
+            color: '#0EA5A4',
+            icon: 'sunny',
+            createdAt: DateTime.utc(2026),
+            updatedAt: DateTime.utc(2026),
+            isTemplate: false,
+          ),
+        ),
+      stepRepository: _MemoryStepRepository()
+        ..save(
+          const RoutineStep(
+            id: 's1',
+            routineId: 'r1',
+            order: 0,
+            title: 'Meditation',
+            durationSecs: 360,
+            notes: '',
+            skipInShort: true,
+          ),
+        ),
+      scheduleRepository: _MemoryScheduleRepository(),
+    );
+    final bytes = Uint8List.fromList(
+      utf8.encode(jsonEncode(await source.buildExportMap())),
+    );
+    final result = validateImport(bytes);
+    expect(result.ok, isTrue, reason: result.errors.join('; '));
+
+    final steps = _MemoryStepRepository();
+    await BackupService(
+      routineRepository: _MemoryRoutineRepository(),
+      stepRepository: steps,
+      scheduleRepository: _MemoryScheduleRepository(),
+    ).commitImport(result.bundle!);
+
+    expect(steps.saved.values.single.skipInShort, isTrue);
   });
 }

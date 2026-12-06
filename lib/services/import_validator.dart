@@ -47,6 +47,7 @@ class ImportStep {
     required this.durationSecs,
     required this.notes,
     required this.isBreak,
+    this.skipInShort = false,
     this.audio,
     this.image,
   });
@@ -56,6 +57,7 @@ class ImportStep {
   final int durationSecs;
   final String notes;
   final bool isBreak;
+  final bool skipInShort;
   final ImportMedia? audio;
   final ImportMedia? image;
 }
@@ -231,6 +233,11 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
       if (isBreak is! bool) {
         errors.add('Routine $i step $j: isBreak invalid.');
       }
+      // Optional: backups made before the short version have no key.
+      final skipInShort = step['skipInShort'] ?? false;
+      if (skipInShort is! bool) {
+        errors.add('Routine $i step $j: skipInShort invalid.');
+      }
 
       final audio = _media(
         step['audio'],
@@ -250,7 +257,8 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
       if (title != null &&
           order is int &&
           durationSecs is int &&
-          isBreak is bool) {
+          isBreak is bool &&
+          skipInShort is bool) {
         steps.add(
           ImportStep(
             order: order,
@@ -258,6 +266,7 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
             durationSecs: durationSecs,
             notes: notes,
             isBreak: isBreak,
+            skipInShort: skipInShort,
             audio: audio,
             image: image,
           ),

@@ -69,6 +69,10 @@ sequenceDiagram
 
 Timer state uses `stepEndsAt` epoch milliseconds. The app does not rely on counting ticks, so missed ticks after backgrounding, screen-off, or process restore reconcile against wall-clock time.
 
+**Short version (busy days).** Each step has a `skipInShort` flag (`RoutineStep` Hive field 9; defaults to `false`). Starting "Start short version" from the routine card's menu passes `shortVersion: true` to `RunnerScreen`, which drops flagged steps before `start()`. The session stores the steps it actually runs, so restore and history need no extra state. The menu offers the short version only when it leaves out at least one step but not all of them. Reminders always start the full routine.
+
+**Estimated end time.** Computed, never stored. The routine card shows now + the total duration. The runner shows "Ends at" as now + the time left in the routine, so the estimate moves later while paused or in overtime. Both use `TimeOfDay.format`, which follows the device's 12h/24h setting.
+
 ## Reminder Flow
 
 ```mermaid
@@ -92,7 +96,7 @@ Reminder notifications open the runner in confirmation mode. They do not auto-st
 ## Import and Export Flow
 
 - `BackupService.buildExportMap()` reads routines, steps, schedules, and supported media under app documents.
-- `validateImport()` checks schema, sizes, field types, media extensions, base64 data, and unsafe paths before write.
+- `validateImport()` checks schema, sizes, field types, media extensions, base64 data, and unsafe paths before write. Step `skipInShort` is optional (older backups lack it); a non-bool value is rejected.
 - `BackupService.commitImport()` creates fresh IDs and writes new records. Existing records are not overwritten.
 - On failure, `commitImport()` rolls back records and media created during that import attempt.
 
