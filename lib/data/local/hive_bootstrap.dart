@@ -27,7 +27,8 @@ class FlutterSecureKeyStore implements SecureKeyStore {
   // key wrapping, no biometric gate, and reset-on-error so a corrupt key
   // can't wedge the app instead of just regenerating.
   FlutterSecureKeyStore({FlutterSecureStorage? storage})
-    : _storage = storage ?? const FlutterSecureStorage(aOptions: AndroidOptions());
+    : _storage =
+          storage ?? const FlutterSecureStorage(aOptions: AndroidOptions());
 
   static const _key = 'flowly_hive_aes_key';
   final FlutterSecureStorage _storage;

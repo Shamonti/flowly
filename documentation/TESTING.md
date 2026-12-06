@@ -27,9 +27,19 @@ flutter test integration_test -d <device-id>
 
 ## Coverage by Test Type
 
-- **Unit tests:** Models, Hive repositories, import validation, backup rollback, history stats, schedule calculator, runner task handler, and session controller timing.
-- **Widget tests:** Routine list, create flow, delete confirmation, history screen, restored session startup, reminder startup, and runner screen controls.
+- **Unit tests:** Models, Hive repositories, import validation, backup rollback, history stats (including routines finished today), schedule calculator, runner task handler, and session controller timing.
+- **Widget tests:** Home dashboard (Today progress, stat tiles, disabled Start without steps), routine list, create flow, delete confirmation through the card menu, history screen, restored session startup, reminder startup, and runner screen controls.
 - **Integration tests:** Create a routine, add two short steps, complete a run through the session controller, verify history, export, clear local data, import, and verify restoration.
+
+## Running on the Emulator
+
+An Android Virtual Device named `Medium_Phone_API_37.0` exists on the development machine:
+
+```bash
+"$LOCALAPPDATA/Android/Sdk/emulator/emulator.exe" -avd Medium_Phone_API_37.0 &
+export PATH="/d/PROJECTS/tools/flutter/bin:$PATH"
+flutter run -d emulator-5554
+```
 
 ## Device Checklist
 

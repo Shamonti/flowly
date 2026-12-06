@@ -9,7 +9,8 @@ final themeModeProvider = NotifierProvider<ThemeModeController, ThemeMode>(
 
 class ThemeModeController extends Notifier<ThemeMode> {
   @override
-  ThemeMode build() => _fromStored(ref.read(settingsRepositoryProvider).themeMode());
+  ThemeMode build() =>
+      _fromStored(ref.read(settingsRepositoryProvider).themeMode());
 
   Future<void> setThemeMode(ThemeMode mode) async {
     state = mode;

@@ -12,7 +12,8 @@ import '../../services/backup_service.dart';
 import '../../services/delete_all_service.dart';
 import '../../services/import_validator.dart';
 import '../../services/runner_foreground_service.dart';
-import '../routines/routine_list_screen.dart' show routinesProvider;
+import '../routines/routine_list_screen.dart'
+    show historyEntriesProvider, routinesProvider;
 import '../runner/session_controller.dart';
 import 'settings_controller.dart';
 
@@ -169,7 +170,9 @@ Future<void> _importData(BuildContext context, WidgetRef ref) async {
 
     final service = _backupService(ref);
     final count = await service.commitImport(result.bundle!);
-    ref.invalidate(routinesProvider);
+    ref
+      ..invalidate(routinesProvider)
+      ..invalidate(historyEntriesProvider);
     messenger.showSnackBar(
       SnackBar(content: Text('Imported $count routine(s).')),
     );
@@ -266,7 +269,9 @@ Future<void> _deleteAll(BuildContext context, WidgetRef ref) async {
   // backing data was just wiped; invalidate so it rebuilds from the
   // now-empty store instead of a stale in-memory RunnerSession.
   ref.invalidate(sessionControllerProvider);
-  ref.invalidate(routinesProvider);
+  ref
+    ..invalidate(routinesProvider)
+    ..invalidate(historyEntriesProvider);
   if (!context.mounted) return;
   ScaffoldMessenger.of(context)
       .showSnackBar(const SnackBar(content: Text('All local data deleted.')));

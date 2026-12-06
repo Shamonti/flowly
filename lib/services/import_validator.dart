@@ -129,7 +129,9 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
   }
 
   if (decoded is! Map) {
-    return const ImportValidationResult.invalid(['File is not a Flowly export.']);
+    return const ImportValidationResult.invalid([
+      'File is not a Flowly export.',
+    ]);
   }
   final root = decoded;
 
@@ -142,7 +144,9 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
 
   final mediaRaw = root['media'];
   if (mediaRaw != null && mediaRaw is! Map) {
-    return const ImportValidationResult.invalid(['Media section is malformed.']);
+    return const ImportValidationResult.invalid([
+      'Media section is malformed.',
+    ]);
   }
   final media = (mediaRaw as Map?)?.cast<Object?, Object?>() ?? const {};
 
@@ -215,8 +219,20 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
         errors.add('Routine $i step $j: isBreak invalid.');
       }
 
-      final audio = _media(step['audio'], media, kAudioExtensions, 'Routine $i step $j audio', errors);
-      final image = _media(step['image'], media, kImageExtensions, 'Routine $i step $j image', errors);
+      final audio = _media(
+        step['audio'],
+        media,
+        kAudioExtensions,
+        'Routine $i step $j audio',
+        errors,
+      );
+      final image = _media(
+        step['image'],
+        media,
+        kImageExtensions,
+        'Routine $i step $j image',
+        errors,
+      );
 
       if (title != null &&
           order is int &&
@@ -238,7 +254,8 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
     totalSteps += steps.length;
 
     final schedulesRaw = routine['schedules'] ?? const [];
-    if (schedulesRaw is! List || schedulesRaw.length > kMaxSchedulesPerRoutine) {
+    if (schedulesRaw is! List ||
+        schedulesRaw.length > kMaxSchedulesPerRoutine) {
       errors.add('Routine $i: schedules invalid or too many.');
       continue;
     }
@@ -257,7 +274,8 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
         errors.add('Routine $i schedule $j: timeOfDay invalid.');
         continue;
       }
-      if (repeatPattern is! String || !_repeatPatterns.contains(repeatPattern)) {
+      if (repeatPattern is! String ||
+          !_repeatPatterns.contains(repeatPattern)) {
         errors.add('Routine $i schedule $j: repeatPattern invalid.');
         continue;
       }
@@ -342,7 +360,9 @@ ImportMedia? _media(
     errors.add('$label path is unsafe.');
     return null;
   }
-  final extension = path.contains('.') ? path.split('.').last.toLowerCase() : '';
+  final extension = path.contains('.')
+      ? path.split('.').last.toLowerCase()
+      : '';
   if (!allowedExtensions.contains(extension)) {
     errors.add('$label has an unsupported file type.');
     return null;

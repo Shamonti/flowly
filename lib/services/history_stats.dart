@@ -3,6 +3,18 @@ import '../data/models/history_entry.dart';
 int totalHistoryTimeSecs(Iterable<HistoryEntry> entries) =>
     entries.fold(0, (total, entry) => total + entry.totalTimeSecs);
 
+/// Distinct routines finished on [now]'s local calendar day.
+int routinesDoneToday(Iterable<HistoryEntry> entries, DateTime now) => entries
+    .where((entry) {
+      final ended = entry.endedAt.toLocal();
+      return ended.year == now.year &&
+          ended.month == now.month &&
+          ended.day == now.day;
+    })
+    .map((entry) => entry.routineId)
+    .toSet()
+    .length;
+
 int currentDailyStreak(Iterable<HistoryEntry> entries, DateTime now) {
   final days = entries
       .map(

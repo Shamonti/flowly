@@ -30,6 +30,18 @@ flowchart TB
 - `RoutineRepository`, `StepRepository`, `ScheduleRepository`, `HistoryRepository`, `SessionRepository`, and `SettingsRepository` isolate the UI from Hive details.
 - `flowlyBoxesProvider` is the root dependency override used by `main.dart`, tests, and integration tests.
 
+## UI and Visual Design
+
+The look follows a soft, raised "calm dashboard" style: a cool gray canvas, floating rounded cards with diffuse shadows, a periwinkle-blue accent (`#5B7CFA`), and pill-shaped buttons.
+
+- `lib/core/theme/app_theme.dart` holds every color, radius (24 for cards), shadow, button, and input style. Light and dark themes share one builder. Screens style through the theme, not with one-off colors.
+- `lib/core/widgets/soft_widgets.dart` holds the two shared pieces: `ProgressRing` (a rounded-cap circular progress with a centered child) and `StatTile` (tinted icon chip, bold value, muted label).
+- **Home** (`RoutineListScreen`): greeting header with a Settings button, a Today card (routines finished today out of all routines, with a ring), stat tiles (Focus total, Streak, Runs done), routine cards (tap to edit, a play button to start, a menu for edit and delete), and a floating bottom bar with a raised create button and a History button.
+- **Runner** (`RunnerScreen`): a large ring for the current step's countdown, the step title, a "Next up" line, stat tiles (step, routine time left, elapsed time), and Skip and Pause/Resume pill buttons.
+- **History** (`HistoryScreen`): the same stat tiles above a card per completed run.
+
+Home reads `historyEntriesProvider` for its Today card and stats. The provider is refreshed when a runner opened from home or from a reminder closes, and after import or delete-all.
+
 ## Runner Flow
 
 ```mermaid

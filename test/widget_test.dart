@@ -20,8 +20,9 @@ void main() {
   testWidgets('routine list shows empty state and create CTA', (tester) async {
     await tester.pumpFlowly();
 
-    expect(find.text('No routines yet'), findsOneWidget);
+    expect(find.text('Build your first routine'), findsOneWidget);
     expect(find.text('Create routine'), findsOneWidget);
+    expect(find.byTooltip('Create routine'), findsOneWidget);
   });
 
   testWidgets('routine list shows saved routines', (tester) async {
@@ -40,7 +41,7 @@ void main() {
 
     await tester.pumpFlowly(routines: routines);
 
-    expect(find.text('Flowly'), findsOneWidget);
+    expect(find.text('Your routines'), findsOneWidget);
     expect(find.text('Morning'), findsOneWidget);
   });
 
@@ -59,7 +60,9 @@ void main() {
       );
 
     await tester.pumpFlowly(routines: routines);
-    await tester.tap(find.byTooltip('Delete Morning'));
+    await tester.tap(find.byTooltip('More for Morning'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete routine'));
     await tester.pumpAndSettle();
 
     expect(find.text('Delete routine?'), findsOneWidget);
@@ -106,7 +109,7 @@ void main() {
     expect(find.text('Morning'), findsOneWidget);
     expect(find.text('Hydrate'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'Resume'), findsOneWidget);
-    expect(find.text('No routines yet'), findsNothing);
+    expect(find.text('Build your first routine'), findsNothing);
   });
 
   testWidgets('initial reminder routine id is consumed after startup', (
@@ -161,9 +164,12 @@ void main() {
     );
   });
 
-  testWidgets('history screen lists completed sessions and stats', (
+  testWidgets('home dashboard shows today progress, stats and start', (
     tester,
   ) async {
+    final routines = _FakeRoutineRepository()
+      ..seed(_routine('morning', 'Morning'))
+      ..seed(_routine('evening', 'Evening'));
     final history = _FakeHistoryRepository()
       ..seed(
         HistoryEntry(
@@ -176,16 +182,59 @@ void main() {
         ),
       );
 
-    await tester.pumpFlowly(history: history);
+    await tester.pumpFlowly(routines: routines, history: history);
+
+    expect(find.text('TODAY'), findsOneWidget);
+    expect(find.text('50%'), findsOneWidget);
+    expect(find.text('1 more to finish today.'), findsOneWidget);
+    expect(find.text('10m'), findsOneWidget);
+    expect(find.text('1 day'), findsOneWidget);
+    // No steps yet, so Start stays disabled.
+    final start = tester.widget<IconButton>(
+      find.widgetWithIcon(IconButton, Icons.play_arrow_rounded).first,
+    );
+    expect(start.onPressed, isNull);
+  });
+
+  testWidgets('history screen lists completed sessions and stats', (
+    tester,
+  ) async {
+    final routines = _FakeRoutineRepository()
+      ..seed(_routine('morning', 'Morning'));
+    final history = _FakeHistoryRepository()
+      ..seed(
+        HistoryEntry(
+          id: 'history-1',
+          routineId: 'morning',
+          startedAt: DateTime.now().subtract(const Duration(minutes: 10)),
+          endedAt: DateTime.now(),
+          stepsCompleted: 2,
+          totalTimeSecs: 600,
+        ),
+      );
+
+    await tester.pumpFlowly(routines: routines, history: history);
     await tester.tap(find.byTooltip('History'));
     await tester.pumpAndSettle();
 
-    expect(find.text('History'), findsOneWidget);
-    expect(find.text('Streak: 1 day'), findsOneWidget);
-    expect(find.text('Total time: 10m'), findsOneWidget);
-    expect(find.text('Completed morning'), findsOneWidget);
+    expect(find.text('History'), findsWidgets);
+    expect(find.text('Streak'), findsOneWidget);
+    expect(find.text('1 day'), findsOneWidget);
+    // Focus total and the entry's own duration.
+    expect(find.text('10m'), findsNWidgets(2));
+    expect(find.text('Completed Morning'), findsOneWidget);
   });
 }
+
+Routine _routine(String id, String name) => Routine(
+  id: id,
+  name: name,
+  color: '#0EA5A4',
+  icon: 'sunny',
+  createdAt: DateTime.utc(2026),
+  updatedAt: DateTime.utc(2026),
+  isTemplate: false,
+);
 
 extension on WidgetTester {
   Future<void> pumpFlowly({

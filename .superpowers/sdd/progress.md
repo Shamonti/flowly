@@ -42,3 +42,7 @@ Verify: `flutter analyze` clean, `flutter test` 45/45 passed (added one
 new test for the media path-sandbox rejection).
 
 Security Medium findings fixed (delete-all FG/session/pending, export media sandbox, allowBackup=false, explicit AndroidOptions, TTS toggle removed). Tests 45/45.
+
+## UI redesign (uncommitted, 2026-12-05)
+
+Restyled to a soft, raised dashboard look based on the Dribbble reference (shot 27949590): new theme, `ProgressRing` and `StatTile` widgets, home dashboard with Today ring, stat tiles and floating bottom bar, ring-based runner, and stat tiles on history. History now refreshes after runs, import, and delete-all. Fixed 3 stale widget tests and 2 stale integration-test finders. Added tests for the dashboard and `routinesDoneToday`. `flutter analyze` clean, `flutter test` 47/47.

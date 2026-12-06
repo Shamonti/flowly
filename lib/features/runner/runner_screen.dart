@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/widgets/soft_widgets.dart';
 import '../../data/repositories/providers.dart';
 import '../../services/runner_foreground_service.dart';
 import '../../services/runner_notification_actions.dart';
@@ -227,106 +228,177 @@ class _RunnerBody extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final notifier = ref.read(sessionControllerProvider.notifier);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final now = DateTime.now();
     final step = session.currentStep;
-    final remaining = session.remainingSecsAt(DateTime.now());
+    final remaining = session.remainingSecsAt(now);
     final paused = session.phase == RunnerPhase.paused;
     final completed = session.phase == RunnerPhase.completed;
-    final scheme = Theme.of(context).colorScheme;
     final stepProgress = step.durationSecs <= 0
         ? 0.0
-        : (1.0 - (remaining / step.durationSecs)).clamp(0.0, 1.0);
+        : 1.0 - (remaining / step.durationSecs);
     final nextTitle = session.isLastStep
         ? null
         : session.steps[session.currentIndex + 1].title;
+    final routineLeft = completed
+        ? 0
+        : remaining +
+              session.steps
+                  .skip(session.currentIndex + 1)
+                  .fold<int>(0, (sum, s) => sum + s.durationSecs);
+    final elapsed =
+        ((completed ? session.stepEndsAtMs : now.millisecondsSinceEpoch) -
+            session.startedAtMs) ~/
+        1000;
+    // Ring shrinks on short screens so controls never get pushed off.
+    final ringSize = (MediaQuery.sizeOf(context).height * 0.32).clamp(
+      170.0,
+      260.0,
+    );
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            'Step ${session.currentIndex + 1} of ${session.steps.length}',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 8),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: LinearProgressIndicator(
-              value: completed ? 1 : stepProgress,
-              minHeight: 10,
-              backgroundColor: scheme.primary.withValues(alpha: 0.12),
-            ),
-          ),
           const Spacer(),
+          Center(
+            child: Opacity(
+              opacity: paused ? 0.55 : 1,
+              child: ProgressRing(
+                value: completed ? 1 : stepProgress,
+                size: ringSize,
+                strokeWidth: 14,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _formatDuration(remaining),
+                      style: theme.textTheme.displayMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -1,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    Text(
+                      completed
+                          ? 'Complete'
+                          : paused
+                          ? 'Paused'
+                          : 'remaining',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: paused
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
+                        fontWeight: paused ? FontWeight.w700 : null,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 24),
           if (step.isBreak)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(
-                'Break',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                  color: scheme.primary,
-                  fontWeight: FontWeight.w700,
+            Center(
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  'Break',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ),
           Text(
             step.title,
             textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-              fontWeight: FontWeight.w600,
+            style: theme.textTheme.headlineSmall,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            !completed && nextTitle != null
+                ? 'Next up: $nextTitle'
+                : 'Last step',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyLarge?.copyWith(
+              color: scheme.onSurfaceVariant,
             ),
           ),
           const SizedBox(height: 20),
-          Text(
-            _formatDuration(remaining),
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.displayLarge?.copyWith(
-              fontWeight: FontWeight.bold,
-              fontFeatures: const [FontFeature.tabularFigures()],
-              color: paused ? scheme.onSurfaceVariant : scheme.onSurface,
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: StatTile(
+                  icon: Icons.format_list_numbered_rounded,
+                  color: scheme.primary,
+                  value: '${session.currentIndex + 1}/${session.steps.length}',
+                  label: 'Step',
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: StatTile(
+                  icon: Icons.hourglass_bottom_rounded,
+                  color: const Color(0xFFF2706B),
+                  value: _formatDuration(routineLeft),
+                  label: 'Routine left',
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: StatTile(
+                  icon: Icons.timer_outlined,
+                  color: const Color(0xFF22B07D),
+                  value: _formatDuration(elapsed.clamp(0, 359999)),
+                  label: 'Elapsed',
+                ),
+              ),
+            ],
           ),
-          if (paused) ...[
-            const SizedBox(height: 8),
-            Text(
-              'Paused',
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                color: scheme.primary,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ],
-          if (!completed && nextTitle != null) ...[
-            const SizedBox(height: 16),
-            Text(
-              'Next up: $nextTitle',
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-          ],
           const Spacer(),
           if (completed)
-            FilledButton(
-              onPressed: onExit,
-              child: const Text('Done'),
-            )
-          else ...[
-            FilledButton(
-              onPressed: paused ? notifier.resume : notifier.pause,
-              child: Text(paused ? 'Resume' : 'Pause'),
+            FilledButton(onPressed: onExit, child: const Text('Done'))
+          else
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: notifier.skip,
+                    child: Text(session.isLastStep ? 'Finish' : 'Skip step'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: paused ? notifier.resume : notifier.pause,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          paused
+                              ? Icons.play_arrow_rounded
+                              : Icons.pause_rounded,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(paused ? 'Resume' : 'Pause'),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 12),
-            OutlinedButton(
-              onPressed: notifier.skip,
-              child: Text(session.isLastStep ? 'Finish' : 'Skip step'),
-            ),
-          ],
         ],
       ),
     );
@@ -352,18 +424,16 @@ class _StartPrompt extends StatelessWidget {
             const SizedBox(height: 20),
             Text(
               routineName,
-              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
+              style: Theme.of(context).textTheme.headlineSmall
+                  ?.copyWith(fontWeight: FontWeight.w600),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 12),
             Text(
               'Reminder is ready. Start when you can give this one block of focus.',
               textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
+              style: Theme.of(context).textTheme.bodyLarge
+                  ?.copyWith(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 28),
             SizedBox(
@@ -403,17 +473,15 @@ class _MissingStepsView extends StatelessWidget {
             Text(
               'No steps in $routineName',
               textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
+              style: Theme.of(context).textTheme.headlineSmall
+                  ?.copyWith(fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 12),
             Text(
               'Add at least one timed step, then start again.',
               textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
+              style: Theme.of(context).textTheme.bodyLarge
+                  ?.copyWith(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 28),
             SizedBox(

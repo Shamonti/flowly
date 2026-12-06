@@ -128,7 +128,7 @@ void main() {
     await pumpFlowly(tester);
     await tester.tap(find.byTooltip('History'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Completed ${routine.id}'), findsOneWidget);
+    expect(find.text('Completed ${routine.name}'), findsOneWidget);
 
     final backup = BackupService(
       routineRepository: routines,
@@ -151,6 +151,6 @@ void main() {
 
     await pumpFlowly(tester);
     expect(find.text('Flow Test'), findsOneWidget);
-    expect(find.text('2 steps'), findsOneWidget);
+    expect(find.textContaining('2 steps'), findsOneWidget);
   });
 }
