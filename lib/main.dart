@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'app.dart';
 import 'data/local/hive_bootstrap.dart';
 import 'data/repositories/providers.dart';
+import 'data/repositories/history_repository.dart';
 import 'data/repositories/routine_repository.dart';
 import 'data/repositories/schedule_repository.dart';
 import 'data/repositories/settings_repository.dart';
@@ -32,6 +33,7 @@ Future<void> main() async {
       routineRepository: routines,
       stepRepository: steps,
       scheduleRepository: schedules,
+      historyRepository: HiveHistoryRepository(boxes.history),
     ).restoreSnapshotIfEmpty();
   } catch (e) {
     // A bad backup must never block launch; the snapshot file stays on disk.

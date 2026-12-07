@@ -144,6 +144,7 @@ BackupService _backupService(WidgetRef ref) => BackupService(
   routineRepository: ref.read(routineRepositoryProvider),
   stepRepository: ref.read(stepRepositoryProvider),
   scheduleRepository: ref.read(scheduleRepositoryProvider),
+  historyRepository: ref.read(historyRepositoryProvider),
 );
 
 Future<void> _exportData(BuildContext context, WidgetRef ref) async {

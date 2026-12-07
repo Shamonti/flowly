@@ -66,6 +66,7 @@ class _FlowlyAppState extends ConsumerState<FlowlyApp> {
         routineRepository: ref.read(routineRepositoryProvider),
         stepRepository: ref.read(stepRepositoryProvider),
         scheduleRepository: ref.read(scheduleRepositoryProvider),
+        historyRepository: ref.read(historyRepositoryProvider),
       ).writeSnapshot();
     } catch (_) {
       // Best effort: the previous snapshot stays in place for Auto Backup.

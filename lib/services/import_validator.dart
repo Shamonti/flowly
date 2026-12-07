@@ -19,6 +19,9 @@ const kMaxIdLength = 100;
 const kMaxIconLength = 60;
 const kMaxColorLength = 16;
 const kMaxNotesLength = 2000;
+const kMaxHistoryEntries = 10000;
+const kMaxHistoryDetailLength = 20000;
+const kMaxHistoryTotalSecs = 7 * 86400;
 const kSupportedSchemaVersion = 1;
 
 const kAudioExtensions = {'mp3', 'wav', 'm4a', 'aac', 'ogg'};
@@ -96,10 +99,30 @@ class ImportRoutine {
   final List<ImportSchedule> schedules;
 }
 
+class ImportHistory {
+  const ImportHistory({
+    required this.routineIndex,
+    required this.startedAt,
+    required this.endedAt,
+    required this.stepsCompleted,
+    required this.totalTimeSecs,
+    this.detailJson,
+  });
+
+  /// Index into the bundle's routines; null = run of a since-deleted routine.
+  final int? routineIndex;
+  final DateTime startedAt;
+  final DateTime endedAt;
+  final int stepsCompleted;
+  final int totalTimeSecs;
+  final String? detailJson;
+}
+
 class ImportBundle {
-  const ImportBundle(this.routines);
+  const ImportBundle(this.routines, {this.history = const []});
 
   final List<ImportRoutine> routines;
+  final List<ImportHistory> history;
 }
 
 class ImportPreviewItem {
@@ -348,10 +371,79 @@ ImportValidationResult validateImport(Uint8List rawBytes) {
     errors.add('Import has more than $kMaxStepsTotal steps total.');
   }
 
+  // Optional: backups made before run history was added have no key.
+  final history = <ImportHistory>[];
+  final historyRaw = root['history'];
+  if (historyRaw != null) {
+    if (historyRaw is! List || historyRaw.length > kMaxHistoryEntries) {
+      errors.add('History is malformed or has too many entries.');
+    } else {
+      for (var i = 0; i < historyRaw.length; i++) {
+        final entry = historyRaw[i];
+        if (entry is! Map) {
+          errors.add('History $i is malformed.');
+          continue;
+        }
+        final routine = entry['routine'];
+        final startedRaw = entry['startedAt'];
+        final endedRaw = entry['endedAt'];
+        final started = startedRaw is String
+            ? DateTime.tryParse(startedRaw)
+            : null;
+        final ended = endedRaw is String ? DateTime.tryParse(endedRaw) : null;
+        final stepsCompleted = entry['stepsCompleted'];
+        final totalTimeSecs = entry['totalTimeSecs'];
+        final detail = entry['detailJson'];
+        var ok = true;
+        if (routine != null &&
+            (routine is! int || routine < 0 || routine >= routinesRaw.length)) {
+          errors.add('History $i: routine invalid.');
+          ok = false;
+        }
+        if (started == null || ended == null || ended.isBefore(started)) {
+          errors.add('History $i: dates invalid.');
+          ok = false;
+        }
+        if (stepsCompleted is! int ||
+            stepsCompleted < 0 ||
+            stepsCompleted > kMaxStepsPerRoutine) {
+          errors.add('History $i: stepsCompleted invalid.');
+          ok = false;
+        }
+        if (totalTimeSecs is! int ||
+            totalTimeSecs < 0 ||
+            totalTimeSecs > kMaxHistoryTotalSecs) {
+          errors.add('History $i: totalTimeSecs invalid.');
+          ok = false;
+        }
+        if (detail != null &&
+            (detail is! String || detail.length > kMaxHistoryDetailLength)) {
+          errors.add('History $i: detailJson invalid.');
+          ok = false;
+        }
+        if (ok) {
+          history.add(
+            ImportHistory(
+              routineIndex: routine as int?,
+              startedAt: started!,
+              endedAt: ended!,
+              stepsCompleted: stepsCompleted as int,
+              totalTimeSecs: totalTimeSecs as int,
+              detailJson: detail as String?,
+            ),
+          );
+        }
+      }
+    }
+  }
+
   if (errors.isNotEmpty) {
     return ImportValidationResult.invalid(errors);
   }
-  return ImportValidationResult.valid(ImportBundle(routines), preview);
+  return ImportValidationResult.valid(
+    ImportBundle(routines, history: history),
+    preview,
+  );
 }
 
 String? _string(Object? value, {required int max}) {

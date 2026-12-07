@@ -246,4 +246,62 @@ void main() {
       expect(result.ok, isFalse);
     });
   });
+
+  group('history', () {
+    Map<String, Object?> entry([Map<String, Object?> over = const {}]) => {
+      'routine': 0,
+      'startedAt': '2026-01-01T10:00:00.000',
+      'endedAt': '2026-01-01T10:10:00.000',
+      'stepsCompleted': 2,
+      'totalTimeSecs': 600,
+      'detailJson': null,
+      ...over,
+    };
+    ImportValidationResult check(Object? history) =>
+        validateImport(_bytes({..._golden(), 'history': history}));
+
+    test('missing history is fine; valid entries parse', () {
+      expect(validateImport(_bytes(_golden())).bundle!.history, isEmpty);
+      final ok = check([
+        entry(),
+        entry({'routine': null}),
+      ]);
+      expect(ok.ok, isTrue, reason: ok.errors.join('; '));
+      expect(ok.bundle!.history.last.routineIndex, isNull);
+    });
+
+    test('rejects malformed history', () {
+      final bad = <Object?>[
+        'nope',
+        [
+          entry({'routine': 1}),
+        ],
+        [
+          entry({'routine': -1}),
+        ],
+        [
+          entry({'routine': '0'}),
+        ],
+        [
+          entry({'startedAt': 'garbage'}),
+        ],
+        [
+          entry({'endedAt': '2026-01-01T09:00:00.000'}),
+        ],
+        [
+          entry({'totalTimeSecs': -1}),
+        ],
+        [
+          entry({'totalTimeSecs': 7 * 86400 + 1}),
+        ],
+        [
+          entry({'detailJson': 'x' * (kMaxHistoryDetailLength + 1)}),
+        ],
+        List.filled(kMaxHistoryEntries + 1, entry()),
+      ];
+      for (final h in bad) {
+        expect(check(h).ok, isFalse, reason: 'case ${bad.indexOf(h)}');
+      }
+    });
+  });
 }

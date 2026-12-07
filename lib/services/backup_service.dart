@@ -4,14 +4,17 @@
 // anything from the import file, so a validated bundle is safe to commit.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+import '../data/models/history_entry.dart';
 import '../data/models/routine.dart';
 import '../data/models/routine_step.dart';
 import '../data/models/schedule.dart';
+import '../data/repositories/history_repository.dart';
 import '../data/repositories/routine_repository.dart';
 import '../data/repositories/schedule_repository.dart';
 import '../data/repositories/step_repository.dart';
@@ -22,6 +25,9 @@ import 'schedule_reminder_service.dart';
 const _uuid = Uuid();
 const kExportSchemaVersion = 1;
 
+/// routineId given to restored runs whose routine had been deleted.
+const kDeletedRoutineId = 'deleted-routine';
+
 /// Path, under the app support (`files/`) dir, of the only file Android Auto
 /// Backup copies to the user's Google account; must match res/xml/*rules.xml.
 const kSnapshotRelativePath = 'backup/flowly-routines.json';
@@ -31,23 +37,29 @@ class BackupService {
     required this.routineRepository,
     required this.stepRepository,
     required this.scheduleRepository,
+    required this.historyRepository,
   });
 
   final RoutineRepository routineRepository;
   final StepRepository stepRepository;
   final ScheduleRepository scheduleRepository;
+  final HistoryRepository historyRepository;
 
   /// Builds the exportable map: routines with nested steps/schedules, plus
   /// a `media` map of base64-encoded bytes for any step media that exists
   /// under the app documents directory, so the export is self-contained.
   Future<Map<String, Object?>> buildExportMap({
     bool includeMedia = true,
+    bool includeHistoryDetail = true,
+    int? maxHistory,
   }) async {
     final appDocsPath = (await getApplicationDocumentsDirectory()).path;
     final media = <String, Object?>{};
     final routinesJson = <Object?>[];
+    final routineIndex = <String, int>{};
 
     for (final routine in await routineRepository.list()) {
+      routineIndex[routine.id] = routinesJson.length;
       final steps = await stepRepository.listByRoutine(routine.id);
       final schedules = await scheduleRepository.listByRoutine(routine.id);
       final stepsJson = <Object?>[];
@@ -88,10 +100,45 @@ class BackupService {
       });
     }
 
+    // Newest first; repository already sorts that way.
+    // Skip runs the validator would reject: one bad run must not make the
+    // whole snapshot (routines included) fail restore.
+    var entries = (await historyRepository.list())
+        .where(
+          (e) =>
+              !e.endedAt.isBefore(e.startedAt) &&
+              e.totalTimeSecs >= 0 &&
+              e.totalTimeSecs <= kMaxHistoryTotalSecs &&
+              e.stepsCompleted >= 0 &&
+              e.stepsCompleted <= kMaxStepsPerRoutine,
+        )
+        .take(
+          maxHistory == null
+              ? kMaxHistoryEntries
+              : min(maxHistory, kMaxHistoryEntries),
+        )
+        .toList();
+    final historyJson = [
+      for (final e in entries)
+        {
+          'routine': routineIndex[e.routineId],
+          'startedAt': e.startedAt.toIso8601String(),
+          'endedAt': e.endedAt.toIso8601String(),
+          'stepsCompleted': e.stepsCompleted,
+          'totalTimeSecs': e.totalTimeSecs,
+          'detailJson':
+              includeHistoryDetail &&
+                  (e.detailJson?.length ?? 0) <= kMaxHistoryDetailLength
+              ? e.detailJson
+              : null,
+        },
+    ];
+
     return {
       'schemaVersion': kExportSchemaVersion,
       'exportedAt': DateTime.now().toUtc().toIso8601String(),
       'routines': routinesJson,
+      'history': historyJson,
       'media': media,
     };
   }
@@ -125,13 +172,37 @@ class BackupService {
     '${(await getApplicationSupportDirectory()).path}/$kSnapshotRelativePath',
   );
 
-  /// Writes the Auto Backup snapshot. Drops media if the JSON would exceed
-  /// the import cap, so the restore can always pass validation.
+  /// Writes the Auto Backup snapshot. If the JSON would exceed the import
+  /// cap it drops media, then history detail, then the oldest history, so the
+  /// restore can always pass validation.
   Future<void> writeSnapshot() async {
     var bytes = utf8.encode(jsonEncode(await buildExportMap()));
     if (bytes.length > kMaxImportJsonBytes) {
       bytes = utf8.encode(
         jsonEncode(await buildExportMap(includeMedia: false)),
+      );
+    }
+    if (bytes.length > kMaxImportJsonBytes) {
+      bytes = utf8.encode(
+        jsonEncode(
+          await buildExportMap(
+            includeMedia: false,
+            includeHistoryDetail: false,
+          ),
+        ),
+      );
+    }
+    var maxHistory = (await historyRepository.list()).length;
+    while (bytes.length > kMaxImportJsonBytes && maxHistory > 0) {
+      maxHistory ~/= 2;
+      bytes = utf8.encode(
+        jsonEncode(
+          await buildExportMap(
+            includeMedia: false,
+            includeHistoryDetail: false,
+            maxHistory: maxHistory,
+          ),
+        ),
       );
     }
     final file = await snapshotFile();
@@ -148,6 +219,8 @@ class BackupService {
     final file = await snapshotFile();
     if (!await file.exists()) return 0;
     if ((await routineRepository.list()).isNotEmpty) return 0;
+    // Routines may all be deleted while runs remain: don't restore twice.
+    if ((await historyRepository.list()).isNotEmpty) return 0;
     final Uint8List bytes;
     try {
       bytes = await file.readAsBytes();
@@ -160,13 +233,16 @@ class BackupService {
       await file.copy(file.path.replaceFirst('.json', '.failed.json'));
       return 0;
     }
-    return commitImport(result.bundle!);
+    return commitImport(result.bundle!, includeHistory: true);
   }
 
   /// Commits an already-validated bundle. Always creates brand-new
   /// routines/steps/schedules with fresh UUIDs: existing data is never
   /// looked up or overwritten.
-  Future<int> commitImport(ImportBundle bundle) async {
+  Future<int> commitImport(
+    ImportBundle bundle, {
+    bool includeHistory = false,
+  }) async {
     final appDocsPath = (await getApplicationDocumentsDirectory()).path;
     final mediaDir = Directory('$appDocsPath/media');
     if (!await mediaDir.exists()) {
@@ -177,6 +253,7 @@ class BackupService {
     final createdStepIds = <String>[];
     final createdScheduleIds = <String>[];
     final createdMediaFiles = <File>[];
+    final createdHistoryIds = <String>[];
 
     try {
       for (final routine in bundle.routines) {
@@ -241,9 +318,30 @@ class BackupService {
           routineId,
         );
       }
+      if (includeHistory) {
+        for (final h in bundle.history) {
+          final id = _uuid.v4();
+          final index = h.routineIndex;
+          await historyRepository.save(
+            HistoryEntry(
+              id: id,
+              routineId: index == null
+                  ? kDeletedRoutineId
+                  : createdRoutineIds[index],
+              startedAt: h.startedAt,
+              endedAt: h.endedAt,
+              stepsCompleted: h.stepsCompleted,
+              totalTimeSecs: h.totalTimeSecs,
+              detailJson: h.detailJson,
+            ),
+          );
+          createdHistoryIds.add(id);
+        }
+      }
       return bundle.routines.length;
     } catch (_) {
       await _rollbackCreatedImport(
+        historyIds: createdHistoryIds,
         routineIds: createdRoutineIds,
         stepIds: createdStepIds,
         scheduleIds: createdScheduleIds,
@@ -267,11 +365,17 @@ class BackupService {
   }
 
   Future<void> _rollbackCreatedImport({
+    required List<String> historyIds,
     required List<String> routineIds,
     required List<String> stepIds,
     required List<String> scheduleIds,
     required List<File> mediaFiles,
   }) async {
+    for (final historyId in historyIds.reversed) {
+      try {
+        await historyRepository.delete(historyId);
+      } catch (_) {}
+    }
     for (final scheduleId in scheduleIds.reversed) {
       try {
         await ReminderScheduler.cancel(scheduleId);

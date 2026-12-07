@@ -134,6 +134,7 @@ void main() {
       routineRepository: routines,
       stepRepository: steps,
       scheduleRepository: schedules,
+      historyRepository: history,
     );
     final export = await backup.buildExportMap();
     await DeleteAllService(

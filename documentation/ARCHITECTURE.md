@@ -118,17 +118,17 @@ Reminder notifications open the runner in confirmation mode. They do not auto-st
 
 ## Import and Export Flow
 
-- `BackupService.buildExportMap()` reads routines, steps, schedules, and supported media under app documents.
+- `BackupService.buildExportMap()` reads routines, steps, schedules, and supported media under app documents. It also writes a top-level `history` list (newest first, capped at 10 000): each run stores `routine` (index into `routines`, or null if that routine was deleted), `startedAt`, `endedAt`, `stepsCompleted`, `totalTimeSecs` and `detailJson`. Runs the validator would reject are skipped, and a `detailJson` over 20 000 chars is written as null.
 - `validateImport()` checks schema, sizes, field types, media extensions, base64 data, and unsafe paths before write. Step `skipInShort` and `autoNext` are optional (older backups lack them); a non-bool value is rejected. A routine-level `autoNext` key from older backups is ignored.
-- `BackupService.commitImport()` creates fresh IDs and writes new records. Existing records are not overwritten.
+- `BackupService.commitImport()` creates fresh IDs and writes new records. Existing records are not overwritten. History is committed only with `includeHistory: true`, which only the snapshot restore passes; a null routine index becomes the placeholder id `'deleted-routine'`. The manual Settings import ignores history.
 - On failure, `commitImport()` rolls back records and media created during that import attempt.
 
 ## Uninstall Survival (Android Auto Backup)
 
-- **Write:** `FlowlyApp` calls `BackupService.writeSnapshot()` from an `AppLifecycleListener.onHide`. It writes the export JSON to `<files>/backup/flowly-routines.json` via a `.tmp` file and a rename. If the JSON exceeds 2MB it is rebuilt without media.
+- **Write:** `FlowlyApp` calls `BackupService.writeSnapshot()` from an `AppLifecycleListener.onHide`. It writes the export JSON to `<files>/backup/flowly-routines.json` via a `.tmp` file and a rename. If the JSON exceeds 2MB it is rebuilt without media, then without history `detailJson`, then with the oldest history halved until it fits.
 - **Back up:** Android backs up that file to the user's Google account, typically about once a day while the phone is idle, charging and on Wi-Fi. The backup rules include nothing else. Hive files can't be restored because their key is in Keystore.
-- **Restore:** after a reinstall with the same Google account and applicationId, Android puts the file back before first launch. `main()` calls `restoreSnapshotIfEmpty()` after Hive init and **before** `seedOwnerRoutines()`. The seed then skips the restored routines by name, and `rescheduleAll` registers their reminders.
-- Run history and settings are not backed up.
+- **Restore:** after a reinstall with the same Google account and applicationId, Android puts the file back before first launch. `main()` calls `restoreSnapshotIfEmpty()` (skipped when routines **or** history already exist) after Hive init and **before** `seedOwnerRoutines()`. The seed then skips the restored routines by name, and `rescheduleAll` registers their reminders.
+- Run history is in the snapshot, so streaks and stats survive a reinstall. Settings are not backed up. If all routines are deleted but history is kept, a later reinstall restores only once.
 
 ## Deletion Flow
 

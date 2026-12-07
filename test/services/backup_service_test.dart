@@ -1,7 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flowly/data/models/history_entry.dart';
 import 'package:flowly/data/models/routine.dart';
+import 'package:flowly/data/repositories/history_repository.dart';
+import 'package:flowly/services/history_stats.dart';
 import 'package:flowly/data/models/routine_step.dart';
 import 'package:flowly/data/models/schedule.dart';
 import 'package:flowly/data/repositories/routine_repository.dart';
@@ -53,6 +56,38 @@ class _MemoryStepRepository implements StepRepository {
   @override
   Future<void> delete(String id) async {
     saved.remove(id);
+  }
+}
+
+class _MemoryHistoryRepository implements HistoryRepository {
+  final saved = <String, HistoryEntry>{};
+
+  @override
+  Future<List<HistoryEntry>> list() async =>
+      saved.values.toList()..sort((a, b) => b.startedAt.compareTo(a.startedAt));
+
+  @override
+  Future<List<HistoryEntry>> listByRoutine(String routineId) async =>
+      (await list()).where((e) => e.routineId == routineId).toList();
+
+  @override
+  Future<void> save(HistoryEntry entry) async {
+    saved[entry.id] = entry;
+  }
+
+  @override
+  Future<void> delete(String id) async {
+    saved.remove(id);
+  }
+}
+
+class _FailingHistoryRepository extends _MemoryHistoryRepository {
+  var _saves = 0;
+
+  @override
+  Future<void> save(HistoryEntry entry) async {
+    if (++_saves > 1) throw StateError('history write failed');
+    await super.save(entry);
   }
 }
 
@@ -131,6 +166,7 @@ void main() {
       routineRepository: routineRepository,
       stepRepository: _FailingStepRepository(),
       scheduleRepository: _MemoryScheduleRepository(),
+      historyRepository: _MemoryHistoryRepository(),
     );
     final bundle = ImportBundle([
       ImportRoutine(
@@ -193,6 +229,7 @@ void main() {
       routineRepository: routineRepository,
       stepRepository: stepRepository,
       scheduleRepository: _MemoryScheduleRepository(),
+      historyRepository: _MemoryHistoryRepository(),
     );
 
     final map = await service.buildExportMap();
@@ -209,10 +246,12 @@ void main() {
       _MemoryRoutineRepository? routines,
       _MemoryStepRepository? steps,
       _MemoryScheduleRepository? schedules,
+      _MemoryHistoryRepository? history,
     }) => BackupService(
       routineRepository: routines ?? _MemoryRoutineRepository(),
       stepRepository: steps ?? _MemoryStepRepository(),
       scheduleRepository: schedules ?? _MemoryScheduleRepository(),
+      historyRepository: history ?? _MemoryHistoryRepository(),
     );
 
     Routine routine(String id, String name) => Routine(
@@ -352,6 +391,210 @@ void main() {
       expect((step.title, step.audio), ('Listen', null));
     });
 
+    HistoryEntry run(
+      String id,
+      String routineId,
+      DateTime start, {
+      String? detail,
+      int secs = 600,
+    }) => HistoryEntry(
+      id: id,
+      routineId: routineId,
+      startedAt: start,
+      endedAt: start.add(Duration(seconds: secs)),
+      stepsCompleted: 2,
+      totalTimeSecs: secs,
+      detailJson: detail,
+    );
+
+    test('history round trip maps runs to restored routines', () async {
+      final now = DateTime.now();
+      final detail = jsonEncode({'mood': 4, 'steps': []});
+      final history = _MemoryHistoryRepository()
+        ..saved.addAll({
+          'h1': run('h1', 'r1', now.subtract(const Duration(hours: 3))),
+          'h2': run('h2', 'r2', now.subtract(const Duration(days: 1))),
+          'h3': run(
+            'h3',
+            'gone',
+            now.subtract(const Duration(days: 2)),
+            detail: detail,
+          ),
+        });
+      await serviceWith(
+        routines: _MemoryRoutineRepository()
+          ..save(routine('r1', 'Morning'))
+          ..save(routine('r2', 'Night')),
+        history: history,
+      ).writeSnapshot();
+
+      final routines = _MemoryRoutineRepository();
+      final restoredHistory = _MemoryHistoryRepository();
+      await serviceWith(
+        routines: routines,
+        history: restoredHistory,
+      ).restoreSnapshotIfEmpty();
+
+      final idOf = {for (final r in routines.saved.values) r.name: r.id};
+      final byStart = {
+        for (final e in restoredHistory.saved.values) e.startedAt: e,
+      };
+      expect(byStart.length, 3);
+      for (final (orig, routineId) in [
+        (history.saved['h1']!, idOf['Morning']),
+        (history.saved['h2']!, idOf['Night']),
+        (history.saved['h3']!, 'deleted-routine'),
+      ]) {
+        final e = byStart[orig.startedAt]!;
+        expect(e.routineId, routineId);
+        expect(e.endedAt, orig.endedAt);
+        expect(e.totalTimeSecs, orig.totalTimeSecs);
+        expect(e.stepsCompleted, orig.stepsCompleted);
+        expect(e.detailJson, orig.detailJson);
+      }
+      final before = history.saved.values;
+      final after = restoredHistory.saved.values;
+      expect(currentDailyStreak(after, now), currentDailyStreak(before, now));
+      expect(totalHistoryTimeSecs(after), totalHistoryTimeSecs(before));
+    });
+
+    test('restore with existing routines writes no history', () async {
+      await serviceWith(
+        routines: _MemoryRoutineRepository()..save(routine('r1', 'Evening')),
+        history: _MemoryHistoryRepository()
+          ..saved['h1'] = run('h1', 'r1', DateTime.now()),
+      ).writeSnapshot();
+      final history = _MemoryHistoryRepository();
+
+      await serviceWith(
+        routines: _MemoryRoutineRepository()..save(routine('x', 'Mine')),
+        history: history,
+      ).restoreSnapshotIfEmpty();
+
+      expect(history.saved, isEmpty);
+    });
+
+    test(
+      'history over the cap keeps the snapshot valid and newest runs',
+      () async {
+        final base = DateTime(2026, 1, 1);
+        final big = 'x' * 15000;
+        final history = _MemoryHistoryRepository();
+        for (var i = 0; i < 10000; i++) {
+          history.saved['h$i'] = run(
+            'h$i',
+            'r1',
+            base.add(Duration(minutes: i)),
+            detail: big,
+          );
+        }
+        await serviceWith(
+          routines: _MemoryRoutineRepository()..save(routine('r1', 'Evening')),
+          history: history,
+        ).writeSnapshot();
+
+        final result = validateImport(snapshot().readAsBytesSync());
+        expect(result.ok, isTrue, reason: result.errors.join('; '));
+        final kept = result.bundle!.history;
+        expect(kept, isNotEmpty);
+        // Newest first, and the newest run survived.
+        expect(kept.first.startedAt, base.add(const Duration(minutes: 9999)));
+      },
+    );
+
+    test('failed history save rolls everything back', () async {
+      await serviceWith(
+        routines: _MemoryRoutineRepository()..save(routine('r1', 'Evening')),
+        history: _MemoryHistoryRepository()
+          ..saved['h1'] = run('h1', 'r1', DateTime.now())
+          ..saved['h2'] = run('h2', 'r1', DateTime.now()),
+      ).writeSnapshot();
+      final routines = _MemoryRoutineRepository();
+      final steps = _MemoryStepRepository();
+      final failing = _FailingHistoryRepository();
+
+      await expectLater(
+        BackupService(
+          routineRepository: routines,
+          stepRepository: steps,
+          scheduleRepository: _MemoryScheduleRepository(),
+          historyRepository: failing,
+        ).restoreSnapshotIfEmpty(),
+        throwsStateError,
+      );
+      expect(routines.saved, isEmpty);
+      expect(steps.saved, isEmpty);
+      expect(failing.saved, isEmpty);
+    });
+
+    test('manual commitImport without the flag imports no history', () async {
+      await serviceWith(
+        routines: _MemoryRoutineRepository()..save(routine('r1', 'Evening')),
+        history: _MemoryHistoryRepository()
+          ..saved['h1'] = run('h1', 'r1', DateTime.now()),
+      ).writeSnapshot();
+      final result = validateImport(snapshot().readAsBytesSync());
+      expect(result.bundle!.history, hasLength(1));
+      final history = _MemoryHistoryRepository();
+
+      await serviceWith(history: history).commitImport(result.bundle!);
+
+      expect(history.saved, isEmpty);
+    });
+
+    test(
+      'second restore does not double history after routines deleted',
+      () async {
+        final now = DateTime.now();
+        await serviceWith(
+          history: _MemoryHistoryRepository()
+            ..saved['h1'] = run('h1', 'gone', now)
+            ..saved['h2'] = run(
+              'h2',
+              'gone',
+              now.subtract(const Duration(days: 1)),
+            ),
+        ).writeSnapshot();
+        final history = _MemoryHistoryRepository();
+        final service = serviceWith(history: history);
+
+        await service.restoreSnapshotIfEmpty();
+        expect(history.saved, hasLength(2));
+        await service.restoreSnapshotIfEmpty();
+        expect(history.saved, hasLength(2));
+      },
+    );
+
+    test('snapshot skips history the validator would reject', () async {
+      final now = DateTime.now();
+      final history = _MemoryHistoryRepository()
+        ..saved['good'] = run('good', 'r1', now)
+        ..saved['rev'] = HistoryEntry(
+          id: 'rev',
+          routineId: 'r1',
+          startedAt: now,
+          endedAt: now.subtract(const Duration(minutes: 5)),
+          stepsCompleted: 1,
+          totalTimeSecs: 10,
+        )
+        ..saved['long'] = run('long', 'r1', now, secs: 8 * 86400)
+        ..saved['detail'] = run(
+          'detail',
+          'r1',
+          now.subtract(const Duration(days: 1)),
+          detail: 'x' * (kMaxHistoryDetailLength + 1),
+        );
+      await serviceWith(
+        routines: _MemoryRoutineRepository()..save(routine('r1', 'Evening')),
+        history: history,
+      ).writeSnapshot();
+
+      final result = validateImport(snapshot().readAsBytesSync());
+      expect(result.ok, isTrue, reason: result.errors.join('; '));
+      expect(result.bundle!.history, hasLength(2));
+      expect(result.bundle!.history.last.detailJson, isNull);
+    });
+
     test('corrupt snapshot is kept aside and does not throw', () async {
       snapshot()
         ..createSync(recursive: true)
@@ -395,6 +638,7 @@ void main() {
           ),
         ),
       scheduleRepository: _MemoryScheduleRepository(),
+      historyRepository: _MemoryHistoryRepository(),
     );
     final bytes = Uint8List.fromList(
       utf8.encode(jsonEncode(await source.buildExportMap())),
@@ -407,6 +651,7 @@ void main() {
       routineRepository: _MemoryRoutineRepository(),
       stepRepository: steps,
       scheduleRepository: _MemoryScheduleRepository(),
+      historyRepository: _MemoryHistoryRepository(),
     ).commitImport(result.bundle!);
 
     expect(steps.saved.values.single.skipInShort, isTrue);

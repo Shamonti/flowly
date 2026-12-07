@@ -198,3 +198,17 @@ Not checked: whether the spoken alert is audible (emulator audio), Rearrange and
 - **Tests:** +3 and 1 replaced (5-min nag and no nag while paused; back on the summary; rain player ordering; delete-all wipes the snapshot). Existing widget tests were extended (resume doesn't remount, double-tap Save, delete + Undo + discard). `flutter analyze` clean, `flutter test` 96/96, `flutter build apk --release` OK.
 
 Not checked on a device: rain playback (no device connected), the nudge sound, drag auto-scroll and haptics, and delete-all followed by relaunch. Run the new TESTING.md checklist items on emulator-5554 or a phone. `stepsCompleted` still counts all steps, skipped ones included (the History "N steps" label); left as is.
+
+## History in Auto Backup snapshot, 2026-12-07
+
+- **What:** the snapshot now carries run history, so streak and stats survive uninstall/reinstall. Export writes a top-level `history` list (routine index or null, dates, steps, secs, `detailJson`), newest first, max 10 000. It skips runs the validator would reject and nulls `detailJson` over 20 000 chars. `validateImport` reads it as optional (old backups have none). Public limits: `kMaxHistoryEntries`, `kMaxHistoryDetailLength`, `kMaxHistoryTotalSecs`.
+- **Restore:** `commitImport(includeHistory: true)` only from `restoreSnapshotIfEmpty`, which is skipped if routines or history exist. Deleted routines map to `'deleted-routine'`. Rollback also deletes created history.
+- **Size fallback:** over 2 MB drops media, then history detail, then halves the oldest history.
+- **Why:** history lives in encrypted Hive, which cannot be restored, so stats were lost on reinstall.
+- **Tests:** added in `backup_service_test.dart` and `import_validator_test.dart` (round trip, bad entries, size fallbacks, restore skip, rollback).
+- **Docs:** ARCHITECTURE, SECURITY, TESTING (device item), README.
+- **Not verified on a device.**
+- **Known limits:**
+  - The manual Settings import does not restore history.
+  - If all routines were deleted but history kept, a later reinstall restores only once.
+  - Auto Backup runs roughly daily, so the last day may be missing unless `adb shell bmgr backupnow com.example.flowly` is run.

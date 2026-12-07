@@ -30,7 +30,7 @@ Flowly is a routine timer for Android. It walks you through a routine one step a
 | **Today plan** | Lists today's scheduled routines with their start and end times and whether each is done. Routines with no schedule appear under "Anytime". |
 | **Reminders** | Reminders every day, on weekdays or on weekends, as a notification, through WorkManager and local notifications (the stored "alarm" flag is not used yet: no full-screen alarm). A reminder asks you to confirm before the routine starts. |
 | **History & stats** | Completed runs, total focus time, streak, and routines finished today. |
-| **Backup** | JSON export and validated import. An Android Auto Backup snapshot keeps your routines when you reinstall the app. |
+| **Backup** | JSON export and validated import. An Android Auto Backup snapshot keeps your routines and stats when you reinstall the app. |
 | **Owner routines seed** | The first launch adds a Morning Routine (07:10) and a Night Ritual (20:00), only once. |
 
 ## Architecture
@@ -139,7 +139,7 @@ documentation/              # Architecture, security, testing
 - Hive boxes are encrypted with AES. The key is created on the device and kept in the Android Keystore.
 - There are no accounts, no network backend, no analytics and no in-app purchases.
 - Imports are capped at 2 MB, checked against a schema and against path traversal, and media files are saved only under `media/{uuid}.ext`.
-- Android Auto Backup is limited to one plaintext routines snapshot. Run history, settings and the encrypted boxes are never backed up.
+- Android Auto Backup is limited to one plaintext snapshot of routines and run history. Settings and the encrypted boxes are never backed up.
 
 The threat model and accepted risks are in [documentation/SECURITY.md](documentation/SECURITY.md).
 
