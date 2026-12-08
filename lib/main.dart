@@ -24,7 +24,7 @@ Future<void> main() async {
   final routines = HiveRoutineRepository(boxes.routines);
   final steps = HiveStepRepository(boxes.steps);
   final launchRoutineId = await ReminderScheduler.consumeLaunchRoutineId();
-  // Before the restore: commitImport registers reminders via Workmanager.
+  // Before the restore: commitImport schedules reminders.
   await ReminderScheduler.initialize(initialRoutineId: launchRoutineId);
   // Before the seed, so a reinstall restores the user's own routines and the
   // seed then skips them by name instead of duplicating them.

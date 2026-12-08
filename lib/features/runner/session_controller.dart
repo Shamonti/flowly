@@ -96,6 +96,29 @@ class SessionController extends Notifier<RunnerSession?> {
     _beforeSkip = undo;
   }
 
+  /// "Do it later": sends the current step to the end of the run; the step
+  /// that takes its place starts with its full duration. No result is logged.
+  void moveCurrentToEnd() {
+    final session = state;
+    if (session == null ||
+        session.phase == RunnerPhase.completed ||
+        session.isLastStep) {
+      return;
+    }
+    final steps = [...session.steps];
+    steps.add(steps.removeAt(session.currentIndex));
+    final next = steps[session.currentIndex];
+    _set(
+      session.copyWith(
+        steps: steps,
+        phase: RunnerPhase.running,
+        stepEndsAtMs:
+            _clock.now().millisecondsSinceEpoch + next.durationSecs * 1000,
+        remainingSecs: next.durationSecs,
+      ),
+    );
+  }
+
   /// The current step is done; move on (or finish).
   void markDone() => _advance(StepStatus.done);
 

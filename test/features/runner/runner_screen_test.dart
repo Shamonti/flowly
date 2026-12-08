@@ -89,6 +89,11 @@ class _CountingVoice implements VoiceGuide {
 }
 
 void main() {
+  test('overtimeMark counts the marks reached', () {
+    const cases = {0: 0, 59: 0, 60: 1, 299: 1, 300: 2, 599: 2, 600: 3, 3600: 3};
+    cases.forEach((secs, mark) => expect(overtimeMark(secs), mark));
+  });
+
   final steps = [
     const RoutineStep(
       id: 'step-1',
@@ -222,6 +227,38 @@ void main() {
     expect(find.text('Hydrate'), findsNothing);
   });
 
+  testWidgets('Move to end is offered mid-run, not on the last step', (
+    tester,
+  ) async {
+    await pumpRunner(tester);
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    expect(find.text('Move to end'), findsOneWidget);
+    await tester.tap(find.text('Move to end'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hydrate'), findsNothing);
+    expect(find.text('Stretch'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await pumpRunner(
+      tester,
+      stepsOverride: [
+        const RoutineStep(
+          id: 'n',
+          routineId: 'routine-1',
+          order: 0,
+          title: 'Hydrate',
+          durationSecs: 60,
+          notes: '',
+        ),
+      ],
+    );
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    expect(find.text('Skip this step'), findsOneWidget);
+    expect(find.text('Move to end'), findsNothing);
+  });
+
   testWidgets('shows step notes under the title', (tester) async {
     await pumpRunner(
       tester,
@@ -275,40 +312,45 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('time up repeats every 5 minutes of overtime, not when paused', (
-    tester,
-  ) async {
-    final clock = _TestClock(DateTime(2026, 1, 1, 9));
-    final voice = _CountingVoice();
-    await pumpRunner(tester, clock: clock, voice: voice);
+  testWidgets(
+    'time up repeats at +1, +5, +10 min of overtime, not when paused',
+    (tester) async {
+      final clock = _TestClock(DateTime(2026, 1, 1, 9));
+      final voice = _CountingVoice();
+      await pumpRunner(tester, clock: clock, voice: voice);
 
-    Future<void> advance(int secs) async {
-      clock.current = clock.current.add(Duration(seconds: secs));
-      await tester.pump(const Duration(seconds: 1));
-    }
+      Future<void> advance(int secs) async {
+        clock.current = clock.current.add(Duration(seconds: secs));
+        await tester.pump(const Duration(seconds: 1));
+      }
 
-    await advance(61); // 1 s over
-    expect(voice.timeUps, 1);
-    await advance(200); // 3 min over: same window
-    expect(voice.timeUps, 1);
-    await advance(100); // 5 min over
-    expect(voice.timeUps, 2);
+      await advance(61); // 1 s over
+      expect(voice.timeUps, 1);
+      await advance(59); // 1 min over
+      expect(voice.timeUps, 2);
+      await advance(100); // 160 s over: same window
+      expect(voice.timeUps, 2);
+      await advance(140); // 5 min over
+      expect(voice.timeUps, 3);
 
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Pause'));
-    await tester.pump();
-    await advance(400); // paused: overtime frozen, no nag
-    expect(voice.timeUps, 2);
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Pause'));
+      await tester.pump();
+      await advance(400); // paused: overtime frozen, no nag
+      expect(voice.timeUps, 3);
 
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Resume'));
-    await tester.pump();
-    await advance(300); // 10 min over after resume
-    expect(voice.timeUps, 3);
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Resume'));
+      await tester.pump();
+      await advance(300); // 10 min over after resume
+      expect(voice.timeUps, 4);
+      await advance(600); // no alerts after the last mark
+      expect(voice.timeUps, 4);
 
-    await tester.tap(find.widgetWithText(FilledButton, 'Done'));
-    await tester.pump();
-    await advance(5); // next step, still in time
-    expect(voice.timeUps, 3);
-  });
+      await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+      await tester.pump();
+      await advance(5); // next step, still in time
+      expect(voice.timeUps, 4);
+    },
+  );
 
   testWidgets('back on the summary leaves without the end-session dialog', (
     tester,

@@ -13,10 +13,22 @@ DateTime nextScheduleFire(Schedule schedule, DateTime now) {
 
   var candidate = DateTime(now.year, now.month, now.day, hour, minute);
   if (!candidate.isAfter(now)) {
-    candidate = candidate.add(const Duration(days: 1));
+    candidate = DateTime(
+      candidate.year,
+      candidate.month,
+      candidate.day + 1,
+      hour,
+      minute,
+    );
   }
   while (!scheduleFiresOn(schedule.repeatPattern, candidate)) {
-    candidate = candidate.add(const Duration(days: 1));
+    candidate = DateTime(
+      candidate.year,
+      candidate.month,
+      candidate.day + 1,
+      hour,
+      minute,
+    );
   }
   return candidate;
 }
@@ -26,6 +38,8 @@ bool scheduleFiresOn(String pattern, DateTime day) {
   return switch (pattern) {
     'weekdays' => day.weekday <= DateTime.friday,
     'weekends' => day.weekday >= DateTime.saturday,
+    _ when pattern.startsWith('days:') =>
+      pattern.substring(5).split(',').contains('${day.weekday}'),
     _ => true,
   };
 }

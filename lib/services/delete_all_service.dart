@@ -27,6 +27,7 @@ class DeleteAllService {
     for (final schedule in await scheduleRepository.listAll()) {
       await ReminderScheduler.cancel(schedule.id);
     }
+    await ReminderScheduler.cancelNudge();
     await sessionRepository.clear();
     await boxes.routines.clear();
     await boxes.steps.clear();

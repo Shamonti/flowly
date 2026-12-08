@@ -212,3 +212,24 @@ Not checked on a device: rain playback (no device connected), the nudge sound, d
   - The manual Settings import does not restore history.
   - If all routines were deleted but history kept, a later reinstall restores only once.
   - Auto Backup runs roughly daily, so the last day may be missing unless `adb shell bmgr backupnow com.example.flowly` is run.
+
+## Exact reminders, 1/5/10 overtime nudges, move to end, 2026-12-07
+
+- **What:**
+  - Reminders use `zonedSchedule` with `exactAllowWhileIdle` (inexact on `PlatformException`). `workmanager` removed. Daily repeats by time; other patterns get one notification per weekday, so `days:` patterns fire only on chosen days. Ids are FNV-1a, 8 slots per schedule.
+  - Manifest: `USE_EXACT_ALARM`, `SCHEDULE_EXACT_ALARM` (max SDK 32), `RECEIVE_BOOT_COMPLETED`, plugin boot receivers.
+  - Overtime: in-app "time's up" at 0, then scheduled exact heads-ups at +1/+5/+10 min (4 min timeout), then nothing. Cancelled on pause/done/skip (also from notification buttons with the UI dead), end session, completion, delete-all. Rescheduled on resume, the ± chip and a restored session.
+  - Move to end: runner "More" menu, hidden on the last step; the step later runs with its full duration.
+- **Why:** WorkManager is not exact and can be delayed in Doze, so reminders were late. The 5-min nag only ran in the UI isolate, so it was silent when the app was swiped away.
+- **Review fixes:**
+  - API 31/32 crash when the exact-alarm permission is revoked: added the `maxSdkVersion` 32 permission and the exact-to-inexact fallback.
+  - Nudges were not cancelled from the notification buttons while the UI was dead: `runner_task_handler.dart` now cancels them.
+  - A restored session did not reschedule nudges: now done in `_ensureSessionStarted`.
+- **Tests:** schedule calculator (`days:` patterns, DST-safe step), `overtimeMark` boundaries, runner widget test for +1/+5/+10, `moveCurrentToEnd` (session controller and widget). `flutter analyze` clean, `flutter test` 112 passed.
+- **Docs:** ARCHITECTURE, README, TESTING (device items), SECURITY (permissions).
+- **Not verified on a device.** Run the new TESTING.md items (locked screen, reboot, swiped-away nudges, `dumpsys alarm`, `force-idle`).
+- **Known limits:**
+  - `USE_EXACT_ALARM` is restricted by Play policy; review before a Play release.
+  - Times are UTC-anchored, so a DST or time-zone change can shift reminders by an hour until the next `rescheduleAll`.
+  - Pause then Resume from the notification with the UI dead does not reschedule nudges until the UI runs.
+  - Nudge cancel/schedule is not serialized; a scheduling failure leaves a muted user without a heads-up; a revoked permission on API 31/32 may stop re-arming until next launch.

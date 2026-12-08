@@ -22,13 +22,13 @@ Flowly is a routine timer for Android. It walks you through a routine one step a
 
 | Area | What it does |
 |------|--------------|
-| **Runner** | Shows a countdown ring per step, a "Next up" line, time left in the routine and a live "Ends at" time. Controls: Pause/Resume, Done, Skip, ±1 min, and reordering the remaining steps for this run. |
-| **Auto-next / overtime** | Steps with Auto-next on move to the next step when their time runs out. Steps with it off (the default) keep counting up in red until you tap Done. A voice says "time's up" and a heads-up notification appears, then both repeat every 5 minutes of overtime (not while paused). |
+| **Runner** | Shows a countdown ring per step, a "Next up" line, time left in the routine and a live "Ends at" time. Controls: Pause/Resume, Done, Skip, ±1 min, reordering the remaining steps for this run, and "Move to end" to push the current step to the back (it runs again with its full time). |
+| **Auto-next / overtime** | Steps with Auto-next on move to the next step when their time runs out. Steps with it off (the default) keep counting up in red until you tap Done. A voice says "time's up" and a heads-up notification appears at zero, then exact heads-ups follow at +1, +5 and +10 minutes, even with the app swiped away. Pause, Done or Skip (also from the notification) cancels them. |
 | **Rain sounds** | Optional rain loop while a routine runs (Settings → Rain sounds). It pauses and resumes with the run and stops when it ends. |
 | **Background timer** | A foreground-service notification with Pause/Resume, Done and Skip buttons. A tap while the app is dead is applied when the app reopens. |
 | **Short version** | "Start short version…" lets you choose which steps to run this time. Steps marked "Skip on busy days" start unticked. |
 | **Today plan** | Lists today's scheduled routines with their start and end times and whether each is done. Routines with no schedule appear under "Anytime". |
-| **Reminders** | Reminders every day, on weekdays or on weekends, as a notification, through WorkManager and local notifications (the stored "alarm" flag is not used yet: no full-screen alarm). A reminder asks you to confirm before the routine starts. |
+| **Reminders** | Reminders every day, on weekdays or on weekends, as a notification at the exact time (exact alarms, also after a reboot; custom day patterns fire only on the chosen days) (the stored "alarm" flag is not used yet: no full-screen alarm). A reminder asks you to confirm before the routine starts. |
 | **History & stats** | Completed runs, total focus time, streak, and routines finished today. |
 | **Backup** | JSON export and validated import. An Android Auto Backup snapshot keeps your routines and stats when you reinstall the app. |
 | **Owner routines seed** | The first launch adds a Morning Routine (07:10) and a Night Ritual (20:00), only once. |
@@ -42,7 +42,7 @@ flowchart TB
     State --> Services[Domain and platform services]
     Repos --> Hive[(Encrypted Hive boxes)]
     Services --> Hive
-    Services --> Android[Foreground service · Notifications · WorkManager]
+    Services --> Android[Foreground service · Notifications · Exact alarms]
 ```
 
 Key design decisions:
@@ -62,7 +62,7 @@ The full design, with sequence diagrams for the runner, reminders and backup flo
 | Persistence | `hive`, `hive_flutter` (AES cipher) |
 | Key storage | `flutter_secure_storage` (Android Keystore) |
 | Background timer | `flutter_foreground_task` |
-| Notifications / scheduling | `flutter_local_notifications`, `workmanager`, `timezone` |
+| Notifications / scheduling | `flutter_local_notifications`, `timezone` |
 | Import / export | `file_picker`, `share_plus`, `path_provider` |
 | Audio | `audioplayers` |
 | Lints | `flutter_lints` |

@@ -3,6 +3,7 @@ import 'dart:async' show unawaited;
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import 'runner_notification_actions.dart';
+import 'schedule_reminder_service.dart';
 
 /// Entry point for the background isolate that hosts the foreground
 /// service. Must stay top-level so the platform side can look it up.
@@ -32,6 +33,11 @@ class _RunnerTaskHandler extends TaskHandler {
         id == RunnerNotificationActions.done) {
       // Save before live delivery so a live clear cannot race a late write.
       unawaited(saveRunnerPendingActionThenSend(id));
+      // The UI may be dead: drop the scheduled overtime nudges now. Resume
+      // keeps them; the UI reschedules when it runs again.
+      if (id != RunnerNotificationActions.resume) {
+        unawaited(ReminderScheduler.cancelNudge());
+      }
       return;
     }
     FlutterForegroundTask.sendDataToMain(id);

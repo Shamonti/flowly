@@ -13,7 +13,7 @@ flowchart TB
     Repos[Repository interfaces]
     Services[Platform and domain services]
     Hive[Encrypted Hive boxes]
-    Android[Android foreground service, notifications, WorkManager]
+    Android[Android foreground service, notifications, exact alarms]
 
     UI --> State
     State --> Repos
@@ -60,8 +60,8 @@ sequenceDiagram
     RunnerScreen->>ForegroundService: start/update notification
     RunnerScreen->>SessionController: tick each second
     SessionController->>SessionController: reconcile wall-clock stepEndsAt
-    User->>RunnerScreen: Pause, Resume, Done, Skip, ±1 min, Rearrange
-    RunnerScreen->>SessionController: pause/resume/markDone/skip/adjustTime/rearrange
+    User->>RunnerScreen: Pause, Resume, Done, Skip, ±1 min, Rearrange, Move to end
+    RunnerScreen->>SessionController: pause/resume/markDone/skip/adjustTime/rearrange/moveCurrentToEnd
     SessionController->>SessionRepo: save active state
     SessionController->>HistoryRepo: save completion
     SessionController->>SessionRepo: clear active session
@@ -72,12 +72,17 @@ Timer state uses `stepEndsAt` epoch milliseconds. The app does not rely on count
 
 **Auto-next and overtime (per step).** Each step has an `autoNext` flag (`RoutineStep` Hive field 10, backup key `autoNext`; defaults to `false`). Off, which is the default and matches Routinery, means that when a step's time runs out the timer keeps counting up in red (`+02:34`, "Time's up") until the user taps Done. On means the next step starts by itself. The routine-level "Auto-advance steps" switch (`Routine` Hive field 7) was removed. Old records and backups that still carry it read fine and it is ignored, so every existing step now counts up. `RunnerStep` copies the flag into the session. Wall-clock reconcile (ticks and kill/restore) fast-forwards only through steps with Auto-next and stops at the first one without it, which then waits in overtime. Pausing stores a signed `remainingSecs` (negative = overtime), so resume keeps counting from the same overtime and the recorded `secs` include it.
 
-**Time's-up alert and 5-minute nag.** The runner's 1 s ticker fires the alert when the step reaches zero, then again every `kOvertimeNagSecs` (5 min) of overtime. The alert key is run start, step index, duration and `overtime ~/ 300`. Paused runs never fire it, and Done or Skip ends it because the index changes. Each alert does three things:
+**Time's-up alert and overtime nudges.** The runner's 1 s ticker fires the in-app alert when the step reaches zero (`overtimeMark` 0) and at each later mark while the UI is alive. The alert key is run start, step index, duration and mark. Paused runs never fire it, and Done or Skip ends it because the index changes. Each alert does three things:
 - speaks "<step>, time's up" through `VoiceGuide.timeUp` (silent when the voice is muted);
 - changes the timer notification text to "<step> · time's up" (that channel is `onlyAlertOnce`, so it doesn't sound);
-- posts a heads-up nudge through `ReminderScheduler.showNudge` on the `flowly_reminders` channel. The nudge uses one fixed id, reads "time's up" or "N min over", is cancelled when the step changes, and times out after 4 min.
+- posts a heads-up nudge through `ReminderScheduler.showNudge` on the `flowly_reminders` channel. The nudge is posted only at mark 0. It uses one fixed id and times out after 4 min.
 
-The "Notify again" chip repeats the alert. The alert lives in the UI isolate. The foreground service keeps the process alive, but Doze can delay the timer, and if the process is dead nothing fires until it reopens.
+Later heads-ups are scheduled, not ticker-driven. `_syncNudges` in the runner calls `ReminderScheduler.scheduleOvertimeNudges` with `kOvertimeMarksSecs` (+1, +5 and +10 min). These are exact alarms (`zonedSchedule`, ids nudge id + 1..3, marks already past are skipped, 4 min timeout each), so they fire with the screen off or the process dead. Nothing is posted after +10 min.
+- Cancelled (`cancelNudge`, all four ids) on pause, Done and skip, including from the notification buttons while the UI is dead (`runner_task_handler.dart`), and on end session, completion and delete-all.
+- Rescheduled on resume, on the ± time chip, and for a restored session (`_ensureSessionStarted`).
+- Limit: Pause then Resume from the notification with the UI dead does not reschedule the nudges until the UI runs.
+
+The "Notify again" chip repeats the in-app alert only.
 
 **Rain sounds.** `NoisePlayer` (`lib/services/noise_player.dart`) loops the bundled `assets/audio/rain.ogg` with `ReleaseMode.loop`.
 - There is one app-wide instance (`noisePlayerProvider`), driven from `FlowlyApp`.
@@ -87,6 +92,8 @@ The "Notify again" chip repeats the alert. The alert lives in the UI isolate. Th
 - `_StartupScreen` now rebuilds only when the active routine id changes.
 
 **In-run edits.** `adjustTime(±60)` changes the current step's duration and end time by the same amount, so the ring, "Ends at" and the recorded time stay consistent; shortening stops at zero time left. `rearrange(ids)` reorders only the steps after the current one, for this run only. Both are saved with the session, so they survive restore.
+
+**Move to end.** The runner's "More" menu has "Move to end" (hidden on the last step). `SessionController.moveCurrentToEnd()` removes the current step, appends it, and starts the next step. It records no result, works while paused, and is a no-op on the last step or a completed run. When the moved step comes up again it runs with its full duration.
 
 **Timer notification.** Buttons: Pause/Resume, Done, Skip. Android shows at most three, and tapping the notification body opens the app. All of them go through `saveRunnerPendingActionThenSend`, so a tap while the app process is dead is applied when it reattaches.
 
@@ -102,17 +109,20 @@ The "Notify again" chip repeats the alert. The alert lives in the UI isolate. Th
 sequenceDiagram
     participant Editor
     participant ReminderScheduler
-    participant WorkManager
+    participant AlarmManager
     participant Notification
     participant App
 
     Editor->>ReminderScheduler: rescheduleRoutine()
-    ReminderScheduler->>WorkManager: register one-off reminder task
-    WorkManager->>ReminderScheduler: execute callback at due time
-    ReminderScheduler->>Notification: show local reminder
+    ReminderScheduler->>AlarmManager: zonedSchedule (exact, allow while idle)
+    AlarmManager->>Notification: show local reminder at due time
     Notification->>App: launch with routineId payload
     App->>RunnerScreen: open routine start prompt
 ```
+
+Reminders use `flutter_local_notifications` `zonedSchedule` with `exactAllowWhileIdle`, so they fire on time in Doze. If Android refuses exact scheduling (`PlatformException`, for example a revoked permission on API 31/32), the same call is retried as `inexactAllowWhileIdle`. `workmanager` was removed. Daily schedules make one notification that repeats by time of day. Other patterns (weekdays, weekends, custom `days:`) make one notification per chosen weekday, so a custom `days:` pattern fires only on those days. Notification ids are stable: `scheduleNotificationId` is an FNV-1a hash of the schedule id with 8 slots per schedule (slot = weekday), and `cancel` clears all 8. `main()` calls `rescheduleAll` at launch, and the plugin's boot receiver re-arms alarms after a reboot. The manifest declares `USE_EXACT_ALARM`, `SCHEDULE_EXACT_ALARM` (`maxSdkVersion` 32), `RECEIVE_BOOT_COMPLETED` and the plugin's boot receivers.
+
+Shortcut: fire times are anchored to UTC, so after a DST change or a time-zone change they can drift by an hour until the next `rescheduleAll`. `USE_EXACT_ALARM` is restricted by Play policy to alarm and calendar style apps, which needs review before a Play release.
 
 Reminder notifications open the runner in confirmation mode. They do not auto-start routines. Their status-bar icon is `@drawable/ic_stat_flowly`, a white vector; `res/raw/keep.xml` stops release shrinking from removing it. The launcher icon is an adaptive icon (`mipmap-anydpi-v26/ic_launcher.xml`) with a monochrome layer. The legacy PNG mipmaps for API < 26 are still the Flutter default.
 

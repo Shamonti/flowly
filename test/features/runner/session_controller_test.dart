@@ -430,6 +430,47 @@ void main() {
     expect(session.steps.map((s) => s.stepId), ['s1', 's3', 's2']);
   });
 
+  test('moveCurrentToEnd sends the step last and restarts the next one', () {
+    final clock = FakeClock(base);
+    final repo = FakeSessionRepository();
+    final container = _container(clock, repo);
+    final notifier = container.read(sessionControllerProvider.notifier);
+    notifier.start('r', _steps());
+    clock.current = base.add(const Duration(seconds: 10));
+
+    notifier.moveCurrentToEnd();
+    var session = container.read(sessionControllerProvider)!;
+    expect(session.steps.map((s) => s.stepId), ['s2', 's3', 's1']);
+    expect(session.currentIndex, 0);
+    expect(session.remainingSecs, 30);
+    expect(session.stepEndsAtMs, clock.current.millisecondsSinceEpoch + 30000);
+    expect(session.results, isEmpty);
+    expect(repo.stored!.steps.map((s) => s.stepId), ['s2', 's3', 's1']);
+
+    // From paused it starts running.
+    notifier.pause();
+    notifier.moveCurrentToEnd();
+    session = container.read(sessionControllerProvider)!;
+    expect(session.steps.map((s) => s.stepId), ['s3', 's1', 's2']);
+    expect(session.phase, RunnerPhase.running);
+
+    // No-op on the last step and once completed.
+    notifier.skip();
+    notifier.skip();
+    expect(container.read(sessionControllerProvider)!.isLastStep, isTrue);
+    notifier.moveCurrentToEnd();
+    expect(
+      container.read(sessionControllerProvider)!.steps.map((s) => s.stepId),
+      ['s3', 's1', 's2'],
+    );
+    notifier.skip();
+    notifier.moveCurrentToEnd();
+    expect(
+      container.read(sessionControllerProvider)!.phase,
+      RunnerPhase.completed,
+    );
+  });
+
   test('skip records a skipped result and undo restores the step', () {
     final clock = FakeClock(base);
     final container = _container(clock, FakeSessionRepository());

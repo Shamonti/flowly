@@ -22,8 +22,12 @@ import 'session_controller.dart';
 
 bool get _isAndroid => !kIsWeb && Platform.isAndroid;
 
-/// A step left running past its time is re-alerted this often.
-const kOvertimeNagSecs = 5 * 60;
+/// A step left running past its time is re-alerted at these overtime marks.
+const kOvertimeMarksSecs = [60, 300, 600];
+
+/// How many overtime marks have passed (0 = just hit zero).
+int overtimeMark(int overtimeSecs) =>
+    kOvertimeMarksSecs.where((m) => m <= overtimeSecs).length;
 
 class RunnerScreen extends ConsumerStatefulWidget {
   const RunnerScreen({
@@ -104,6 +108,7 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
       // ref.listen change event, so the FG notification needs an explicit
       // sync here to bind/update for the already-active state.
       unawaited(_syncForegroundService(null, existing));
+      _syncNudges(null, existing);
       return;
     }
     if (!widget.autoStart) return;
@@ -160,25 +165,29 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
         !session.isTimeUpAt(ref.read(clockProvider).now())) {
       return;
     }
-    // The last part moves every 5 min of overtime, so the alert repeats
-    // until Done/Skip (paused runs never get here).
+    // Alerts at time's up and +1/+5/+10 min (paused runs never get here).
+    final mark = overtimeMark(
+      session.overtimeSecsAt(ref.read(clockProvider).now()),
+    );
     final key =
         '${session.startedAtMs}:${session.currentIndex}:'
         '${session.currentStep.durationSecs}:'
-        '${session.overtimeSecsAt(ref.read(clockProvider).now()) ~/ kOvertimeNagSecs}';
+        '$mark';
     if (key == _alertedKey) return;
     _alertedKey = key;
-    _alertTimeUp(session);
+    _alertTimeUp(session, nudge: mark == 0);
   }
 
   /// Spoken alert (follows the mute setting), "time's up" in the timer
   /// notification, and a heads-up nudge that sounds even when muted. Also
   /// what "Notify again" calls.
-  void _alertTimeUp(RunnerSession session) {
+  void _alertTimeUp(RunnerSession session, {bool nudge = true}) {
     final voice = ref.read(voiceGuideProvider);
     _voice = voice;
     unawaited(voice.timeUp(session.currentStep));
     unawaited(_syncForegroundService(session, session));
+    // Marks 1-3 get their heads-up from the scheduled notifications.
+    if (!nudge) return;
     final overMins =
         session.overtimeSecsAt(ref.read(clockProvider).now()) ~/ 60;
     unawaited(
@@ -207,6 +216,33 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
       _voice = voice;
       unawaited(voice.announce(next.currentStep));
     }
+  }
+
+  /// Schedules the +1/+5/+10 overtime notifications for the running step.
+  void _syncNudges(RunnerSession? previous, RunnerSession? next) {
+    if (!_isOwner) return;
+    if (next == null ||
+        next.phase != RunnerPhase.running ||
+        next.currentStep.autoNext) {
+      if (previous != null) unawaited(ReminderScheduler.cancelNudge());
+      return;
+    }
+    if (previous != null &&
+        previous.phase == next.phase &&
+        previous.startedAtMs == next.startedAtMs &&
+        previous.currentIndex == next.currentIndex &&
+        previous.stepEndsAtMs == next.stepEndsAtMs) {
+      return;
+    }
+    unawaited(() async {
+      await ReminderScheduler.cancelNudge();
+      await ReminderScheduler.scheduleOvertimeNudges(
+        widget.routineName,
+        next.currentStep.title,
+        DateTime.fromMillisecondsSinceEpoch(next.stepEndsAtMs),
+        kOvertimeMarksSecs,
+      );
+    }());
   }
 
   void _onTaskData(Object data) {
@@ -304,6 +340,7 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
     ref.listen<RunnerSession?>(sessionControllerProvider, (previous, next) {
       unawaited(_syncForegroundService(previous, next));
       _onSessionAudio(previous, next);
+      _syncNudges(previous, next);
     });
     final session = ref.watch(sessionControllerProvider);
 
@@ -327,6 +364,14 @@ class _RunnerScreenState extends ConsumerState<RunnerScreen> {
                     session == null || session.phase == RunnerPhase.completed
                     ? null
                     : () => skipWithUndo(context, ref),
+                onMoveToEnd:
+                    session == null ||
+                        session.phase == RunnerPhase.completed ||
+                        session.isLastStep
+                    ? null
+                    : () => ref
+                          .read(sessionControllerProvider.notifier)
+                          .moveCurrentToEnd(),
               ),
               Expanded(child: _content(session)),
             ],
@@ -396,12 +441,14 @@ class _RunnerHeader extends StatelessWidget {
     required this.subtitle,
     required this.onClose,
     required this.onSkip,
+    required this.onMoveToEnd,
   });
 
   final String title;
   final String subtitle;
   final VoidCallback onClose;
   final VoidCallback? onSkip;
+  final VoidCallback? onMoveToEnd;
 
   @override
   Widget build(BuildContext context) {
@@ -444,6 +491,7 @@ class _RunnerHeader extends StatelessWidget {
                 icon: const Icon(Icons.more_horiz_rounded),
                 onSelected: (value) {
                   if (value == 'skip') onSkip?.call();
+                  if (value == 'later') onMoveToEnd?.call();
                   if (value == 'end') onClose();
                 },
                 itemBuilder: (context) => [
@@ -451,6 +499,11 @@ class _RunnerHeader extends StatelessWidget {
                     const PopupMenuItem(
                       value: 'skip',
                       child: Text('Skip this step'),
+                    ),
+                  if (onMoveToEnd != null)
+                    const PopupMenuItem(
+                      value: 'later',
+                      child: Text('Move to end'),
                     ),
                   const PopupMenuItem(value: 'end', child: Text('End session')),
                 ],

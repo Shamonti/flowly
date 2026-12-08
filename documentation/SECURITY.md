@@ -48,6 +48,8 @@ Out of scope for the MVP:
 ## Permission Use
 
 - `POST_NOTIFICATIONS` is used for routine reminders and active timer controls.
+- `USE_EXACT_ALARM` (and `SCHEDULE_EXACT_ALARM`, declared with `maxSdkVersion="32"`) lets routine reminders and overtime nudges fire at the exact time. `USE_EXACT_ALARM` is a restricted permission under Play policy and needs review before a Play release.
+- `RECEIVE_BOOT_COMPLETED` and the notification plugin's boot receiver re-arm scheduled reminders after a reboot.
 - `FOREGROUND_SERVICE_SPECIAL_USE` is used to keep active routine timers visible and controllable while the app is backgrounded.
 - The MVP does not request network, contacts, calendar, account, payment, or location permissions. The unused `geolocator` and `app_links` packages were removed (2026-12-06), so their manifest entries no longer merge in.
 
